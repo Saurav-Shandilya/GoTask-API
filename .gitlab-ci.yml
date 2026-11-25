@@ -1,0 +1,81 @@
+stages:
+  - build
+
+variables:
+  DOCKER_HOST: tcp://docker:2376
+  DOCKER_TLS_CERTDIR: "/certs"
+  DOCKER_TLS_VERIFY: "1"
+  DOCKER_CERT_PATH: "/certs/client"
+  DOCKER_BUILDKIT: "1"
+  IMAGE_NAME: "gotask-api"
+
+build:
+  stage: build
+  image: docker:27.3.1
+  services:
+    - name: docker:27.3.1-dind
+  script:
+    - set -eu
+    - mkdir -p bin build
+    - echo "=== Step 1: Source Checkout ==="
+    - echo "Repository=$CI_PROJECT_PATH Branch=$CI_COMMIT_REF_NAME Commit=$CI_COMMIT_SHA"
+
+    - echo "=== Step 2: Go Environment Setup ==="
+    - apk add --no-cache go git bash
+    - go version
+    - go mod download
+    - go mod verify
+
+    - echo "=== Step 3: Application Compilation ==="
+    - CGO_ENABLED=0 go build -o bin/gotask-api ./cmd/api
+    - ls -lh bin/gotask-api
+
+    - echo "=== Step 4: Docker Image Build (BuildKit) ==="
+    - |
+      echo "Waiting for isolated Docker BuildKit daemon..."
+      attempts=0
+      until docker info >/dev/null 2>&1; do
+        attempts=$((attempts + 1))
+        if [ "$attempts" -ge 30 ]; then
+          echo "ERROR: Docker daemon did not become ready in time" >&2
+          exit 1
+        fi
+        sleep 2
+      done
+    - IMAGE_TAG="${IMAGE_NAME}:${CI_COMMIT_SHA}"
+    - bash -eo pipefail -c "DOCKER_BUILDKIT=1 docker build --progress=plain --iidfile build/image.iid -t '${IMAGE_TAG}' . 2>&1 | tee build/build.log"
+
+    - echo "=== Step 5: Image Digest & Metadata ==="
+    - IMAGE_DIGEST="$(cat build/image.iid)"
+    - INSPECT_ID="$(docker image inspect --format '{{.Id}}' "${IMAGE_TAG}")"
+    - BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    - |
+      cat <<EOF > build/build-metadata.json
+      {
+        "application": "${IMAGE_NAME}",
+        "commit_sha": "${CI_COMMIT_SHA}",
+        "branch": "${CI_COMMIT_REF_NAME}",
+        "pipeline_id": "${CI_PIPELINE_ID}",
+        "job_id": "${CI_JOB_ID}",
+        "binary_path": "bin/gotask-api",
+        "image_name": "${IMAGE_NAME}",
+        "image_tag": "${IMAGE_TAG}",
+        "image_digest": "${IMAGE_DIGEST}",
+        "inspected_image_id": "${INSPECT_ID}",
+        "built_at": "${BUILT_AT}",
+        "status": "success"
+      }
+      EOF
+
+    - echo "=== Step 6: Build Result Summary ==="
+    - cat build/build-metadata.json
+  artifacts:
+    name: "gotask-api-${CI_COMMIT_SHA}"
+    when: always
+    expire_in: 7 days
+    paths:
+      - bin/gotask-api
+      - build/build-metadata.json
+      - build/image.iid
+      - build/build.log
+

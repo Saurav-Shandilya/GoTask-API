@@ -1,0 +1,17 @@
+# Compiled binaries and build artifacts
+bin/
+build/
+*.exe
+*.out
+
+# Environment configuration
+.env
+.env.local
+.env.*.local
+
+# Editor and OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
