@@ -85,6 +85,9 @@ gotask-api/
 ├── .dockerignore
 ├── .gitignore
 ├── .env.example
+├── .github/
+│   └── workflows/
+│       └── build.yml
 ├── .gitlab-ci.yml
 ├── go.mod
 ├── go.sum
@@ -338,6 +341,8 @@ Example `/etc/gitlab-runner/config.toml` snippet:
 4. **Docker Image Build** — Waits for the isolated DinD daemon and builds the candidate image with `DOCKER_BUILDKIT=1`, tagged `gotask-api:${CI_COMMIT_SHA}` (not pushed to any remote registry).
 5. **Image Digest & Metadata** — Captures the SHA256 image digest via `--iidfile build/image.iid` and `docker image inspect`, writing `build/build-metadata.json`.
 6. **Build Artifacts** — Publishes `bin/gotask-api`, `build/build-metadata.json`, `build/image.iid`, and `build/build.log` as job artifacts (`when: always`).
+
+For GitHub repositories, [`.github/workflows/build.yml`](.github/workflows/build.yml) provides the equivalent single-job `build` workflow (Go compile + local Docker BuildKit build + digest metadata + artifact upload, with no test, scan, or deploy jobs).
 
 ---
 
