@@ -1,4 +1,4 @@
-name: CI Build
+name: CI/CD Pipeline Skeleton
 
 on:
   push:
@@ -13,6 +13,9 @@ permissions:
   contents: read
 
 jobs:
+  # ============================================================================
+  # STAGE 1: BUILD
+  # ============================================================================
   build:
     name: Build GoTask API
     runs-on: ubuntu-latest
@@ -94,3 +97,54 @@ jobs:
             build/build-metadata.json
             build/image.iid
             build/build.log
+
+  # ============================================================================
+  # STAGE 2: TEST (SKELETON)
+  # ============================================================================
+  test:
+    name: Test & Security Checks (Skeleton)
+    runs-on: ubuntu-latest
+    needs: build
+
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run Go Vet & Unit Tests (Skeleton)
+        run: |
+          echo "=== [SKELETON] Unit Tests & Go Vet ==="
+          go vet ./...
+          go test ./...
+
+      - name: Security & Quality Scan (Skeleton)
+        run: |
+          echo "=== [SKELETON] Security & Quality Scan ==="
+          echo "[SKELETON] Placeholder for SAST, secret scan, and container scan."
+
+  # ============================================================================
+  # STAGE 3: DEPLOY (SKELETON)
+  # ============================================================================
+  deploy:
+    name: Deploy (Skeleton)
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+
+    steps:
+      - name: Download Build Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: gotask-api-${{ github.sha }}
+          path: build-artifacts
+
+      - name: Deploy to Staging (Skeleton)
+        run: |
+          echo "=== [SKELETON] Deploy to Staging ==="
+          echo "Deploying gotask-api:${{ github.sha }} to staging (skeleton placeholder)..."
+          cat build-artifacts/build/build-metadata.json
