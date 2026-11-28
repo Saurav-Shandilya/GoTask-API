@@ -17,20 +17,20 @@ build:
   script:
     - set -eu
     - mkdir -p bin build
-    - echo "=== Step 1: Source Checkout ==="
+    - 'echo "=== Step 1: Source Checkout ==="'
     - echo "Repository=$CI_PROJECT_PATH Branch=$CI_COMMIT_REF_NAME Commit=$CI_COMMIT_SHA"
 
-    - echo "=== Step 2: Go Environment Setup ==="
+    - 'echo "=== Step 2: Go Environment Setup ==="'
     - apk add --no-cache go git bash
     - go version
     - go mod download
     - go mod verify
 
-    - echo "=== Step 3: Application Compilation ==="
+    - 'echo "=== Step 3: Application Compilation ==="'
     - CGO_ENABLED=0 go build -o bin/gotask-api ./cmd/api
     - ls -lh bin/gotask-api
 
-    - echo "=== Step 4: Docker Image Build (BuildKit) ==="
+    - 'echo "=== Step 4: Docker Image Build (BuildKit) ==="'
     - |
       echo "Waiting for isolated Docker BuildKit daemon..."
       attempts=0
@@ -45,7 +45,7 @@ build:
     - IMAGE_TAG="${IMAGE_NAME}:${CI_COMMIT_SHA}"
     - bash -eo pipefail -c "DOCKER_BUILDKIT=1 docker build --progress=plain --iidfile build/image.iid -t '${IMAGE_TAG}' . 2>&1 | tee build/build.log"
 
-    - echo "=== Step 5: Image Digest & Metadata ==="
+    - 'echo "=== Step 5: Image Digest & Metadata ==="'
     - IMAGE_DIGEST="$(cat build/image.iid)"
     - INSPECT_ID="$(docker image inspect --format '{{.Id}}' "${IMAGE_TAG}")"
     - BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -67,7 +67,7 @@ build:
       }
       EOF
 
-    - echo "=== Step 6: Build Result Summary ==="
+    - 'echo "=== Step 6: Build Result Summary ==="'
     - cat build/build-metadata.json
   artifacts:
     name: "gotask-api-${CI_COMMIT_SHA}"
