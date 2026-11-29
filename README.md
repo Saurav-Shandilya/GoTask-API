@@ -87,7 +87,7 @@ gotask-api/
 ├── .env.example
 ├── .github/
 │   └── workflows/
-│       └── build.yml
+│       └── ci.yml
 ├── .gitlab-ci.yml
 ├── go.mod
 ├── go.sum
@@ -331,18 +331,28 @@ Example `/etc/gitlab-runner/config.toml` snippet:
 
 ---
 
-## 14. Single-Stage Build Pipeline Explanation
+## 14. Multi-Stage CI/CD Pipeline Skeleton
 
-`.gitlab-ci.yml` defines **one stage (`build`) and one job (`build`)**:
+Both [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (GitHub Actions) and [`.gitlab-ci.yml`](.gitlab-ci.yml) (GitLab CI/CD) implement an equivalent 7-stage CI/CD pipeline skeleton:
 
-1. **Source Checkout** — GitLab Runner checks out the exact commit `$CI_COMMIT_SHA`.
-2. **Go Environment Setup** — Installs Go and Git in the build container, verifies `go version`, and downloads/verifies `go.mod` + `go.sum`.
-3. **Application Compilation** — Compiles `bin/gotask-api` via `CGO_ENABLED=0 go build -o bin/gotask-api ./cmd/api`. Fails immediately on compilation errors.
-4. **Docker Image Build** — Waits for the isolated DinD daemon and builds the candidate image with `DOCKER_BUILDKIT=1`, tagged `gotask-api:${CI_COMMIT_SHA}` (not pushed to any remote registry).
-5. **Image Digest & Metadata** — Captures the SHA256 image digest via `--iidfile build/image.iid` and `docker image inspect`, writing `build/build-metadata.json`.
-6. **Build Artifacts** — Publishes `bin/gotask-api`, `build/build-metadata.json`, `build/image.iid`, and `build/build.log` as job artifacts (`when: always`).
+1. **Validate** — Checks required repository files (`go.mod`, `go.sum`, `cmd/api/main.go`, `Dockerfile`, `docker-compose.yml`, `migrations/001_create_tasks.sql`, `docs/openapi.yaml`, `.env.example`), verifies Go module checksums (`go mod verify`), and validates `docker-compose.yml` syntax in GitHub Actions.
+2. **Lint** — Enforces formatting (`gofmt -l cmd internal`) and runs static checks (`go vet ./...`).
+3. **Test** — Runs `go test -v ./...` (currently no `*_test.go` files exist, so `go test` verifies package compilation and is ready for unit/integration tests).
+4. **Build** — Compiles a static Linux binary (`bin/gotask-api`) and uploads it as a job artifact.
+5. **Security Scan** — Runs two modular jobs: dependency integrity (`go mod verify` + `govulncheck`/`trivy` placeholder) and secret/SAST checks (verifies `.env` is not tracked and scans for hardcoded `postgres://user:pass@` URIs + `gosec`/`gitleaks` placeholder).
+6. **Package** — Builds the multi-stage Docker image locally **without pushing to any registry** (Docker BuildKit in GitHub Actions; unprivileged Kaniko `--no-push --tar-path build/gotask-api.tar` in GitLab CI) and records `build/build-metadata.json`.
+7. **Deploy** — Disabled/manual placeholder only (`when: manual` in GitLab CI; `workflow_dispatch` with `deploy_enabled=true` in GitHub Actions) configured via environment variables (`DEPLOY_ENV`, `DEPLOY_TARGET`), performing no real cloud or infrastructure operations.
 
-For GitHub repositories, [`.github/workflows/build.yml`](.github/workflows/build.yml) provides the equivalent single-job `build` workflow (Go compile + local Docker BuildKit build + digest metadata + artifact upload, with no test, scan, or deploy jobs).
+### How to Run the Pipeline
+
+- **GitHub Actions:** Automatically runs stages 1–6 on pushes or pull requests to `main`. Use **Actions -> CI/CD Pipeline -> Run workflow** to trigger manually (toggle `deploy_enabled` to `true` to exercise the deployment placeholder).
+- **GitLab CI/CD:** Automatically runs stages 1–6 on branch pushes or via **Build -> Pipelines -> New pipeline**. Click the manual play button on `deploy_staging` or `deploy_production` (on `main`) to run the deployment placeholder.
+
+### Current Tooling Limitations
+
+- No `*_test.go` test files exist yet in the repository; `go test -v ./...` currently acts as a compilation check until tests are added.
+- External scanners (`golangci-lint`, `govulncheck`, `gosec`, `gitleaks`, `trivy`) are represented as documented skeleton placeholders rather than auto-installed dependencies.
+- `docker compose config -q` runs in GitHub Actions (`ubuntu-latest`) but is omitted in GitLab's `golang:1.23-alpine` validation job because the Docker Compose CLI is not included in that base image.
 
 ---
 

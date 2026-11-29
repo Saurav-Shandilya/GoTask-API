@@ -1,0 +1,313 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      deploy_enabled:
+        description: "Enable manual deployment placeholder"
+        required: false
+        type: boolean
+        default: false
+      deploy_env:
+        description: "Target deployment environment placeholder"
+        required: false
+        type: choice
+        default: staging
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+
+env:
+  APP_NAME: gotask-api
+  IMAGE_NAME: gotask-api
+
+jobs:
+  # ============================================================================
+  # STAGE 1: VALIDATE
+  # Validates repository layout, Go module checksums, and Docker Compose syntax.
+  # ============================================================================
+  validate:
+    name: Validate Project & Config
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check required project files
+        run: |
+          set -euo pipefail
+          required_files=(
+            "go.mod"
+            "go.sum"
+            "cmd/api/main.go"
+            "Dockerfile"
+            "docker-compose.yml"
+            "migrations/001_create_tasks.sql"
+            "docs/openapi.yaml"
+            ".env.example"
+          )
+          for file in "${required_files[@]}"; do
+            test -f "$file" || { echo "Missing required file: $file" >&2; exit 1; }
+          done
+          echo "All required project files exist."
+
+      - name: Set up Go with module cache
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify Go modules
+        run: |
+          go version
+          go mod download
+          go mod verify
+
+      - name: Validate Docker Compose configuration
+        env:
+          DB_PASSWORD: ci-validation-placeholder
+        run: docker compose config -q
+
+  # ============================================================================
+  # STAGE 2: LINT
+  # Runs formatting checks (gofmt) and static code analysis (go vet).
+  # ============================================================================
+  lint:
+    name: Lint & Static Checks
+    runs-on: ubuntu-latest
+    needs: validate
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go with module cache
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check Go formatting (gofmt)
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            echo "Files need gofmt:" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+          echo "gofmt check passed."
+
+      - name: Run go vet
+        run: go vet ./...
+
+      # Optional extension: add golangci-lint here when adopting stricter lint rules.
+
+  # ============================================================================
+  # STAGE 3: TEST
+  # Executes unit/integration tests. Currently no *_test.go files exist;
+  # go test ./... verifies package compilation and is ready for future tests.
+  # ============================================================================
+  test:
+    name: Run Tests
+    runs-on: ubuntu-latest
+    needs: lint
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go with module cache
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run Go test suite
+        run: |
+          echo "Running Go tests (note: no *_test.go files currently present)..."
+          go test -v ./...
+
+  # ============================================================================
+  # STAGE 4: BUILD
+  # Compiles the standalone Linux binary and stores it as a job artifact.
+  # ============================================================================
+  build:
+    name: Build Go Binary
+    runs-on: ubuntu-latest
+    needs: test
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go with module cache
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Compile GoTask API binary
+        run: |
+          mkdir -p bin
+          CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o bin/gotask-api ./cmd/api
+          ls -lh bin/gotask-api
+
+      - name: Upload compiled binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gotask-api-binary-${{ github.sha }}
+          retention-days: 7
+          path: bin/gotask-api
+
+  # ============================================================================
+  # STAGE 5: SECURITY SCAN
+  # Modular skeleton for dependency verification, secret checks, and SAST hooks.
+  # ============================================================================
+  security-dependencies:
+    name: Security Scan - Dependencies
+    runs-on: ubuntu-latest
+    needs: build
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go with module cache
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify dependency checksums
+        run: go mod verify
+
+      - name: Vulnerability scan placeholder
+        run: |
+          echo "[SKELETON] Dependency vulnerability scan placeholder (e.g., govulncheck ./...)."
+          echo "[INFO] External scanners are not installed by default to avoid extra dependencies."
+
+  security-secrets-sast:
+    name: Security Scan - Secrets & SAST
+    runs-on: ubuntu-latest
+    needs: build
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check for tracked .env files or obvious DSN literals
+        run: |
+          if git ls-files --error-unmatch .env >/dev/null 2>&1; then
+            echo "ERROR: .env file must not be tracked in git" >&2
+            exit 1
+          fi
+          if grep -rnE "postgres://[^[:space:]]+:[^[:space:]]+@" cmd internal; then
+            echo "ERROR: Potential hardcoded database URI found" >&2
+            exit 1
+          fi
+          echo "Basic secret pattern check passed."
+
+      - name: SAST & secret scanner placeholder
+        run: |
+          echo "[SKELETON] Static security & secret scan placeholder (e.g., gosec, gitleaks)."
+
+  # ============================================================================
+  # STAGE 6: PACKAGE
+  # Builds the multi-stage Docker image locally with BuildKit (no registry push).
+  # ============================================================================
+  package:
+    name: Package Docker Image
+    runs-on: ubuntu-latest
+    needs:
+      - security-dependencies
+      - security-secrets-sast
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker image with BuildKit (local only)
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          IMAGE_TAG="${IMAGE_NAME}:${{ github.sha }}"
+          docker build --progress=plain --iidfile build/image.iid -t "${IMAGE_TAG}" . 2>&1 | tee build/build.log
+
+      - name: Record image digest and build metadata
+        run: |
+          set -euo pipefail
+          IMAGE_TAG="${IMAGE_NAME}:${{ github.sha }}"
+          IMAGE_DIGEST="$(cat build/image.iid)"
+          INSPECT_ID="$(docker image inspect --format '{{.Id}}' "${IMAGE_TAG}")"
+          BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          cat <<EOF > build/build-metadata.json
+          {
+            "application": "${APP_NAME}",
+            "commit_sha": "${{ github.sha }}",
+            "branch": "${{ github.ref_name }}",
+            "run_id": "${{ github.run_id }}",
+            "image_name": "${IMAGE_NAME}",
+            "image_tag": "${IMAGE_TAG}",
+            "image_digest": "${IMAGE_DIGEST}",
+            "inspected_image_id": "${INSPECT_ID}",
+            "built_at": "${BUILT_AT}",
+            "status": "success"
+          }
+          EOF
+
+          cat build/build-metadata.json
+
+      - name: Upload package metadata and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gotask-api-package-${{ github.sha }}
+          retention-days: 7
+          path: |
+            build/build-metadata.json
+            build/image.iid
+            build/build.log
+
+  # ============================================================================
+  # STAGE 7: DEPLOY (DISABLED / MANUAL PLACEHOLDER)
+  # Disabled on push/PR; runs only via manual workflow_dispatch with
+  # deploy_enabled=true. Performs no real cloud or infrastructure operations.
+  # ============================================================================
+  deploy:
+    name: Deploy Placeholder (Manual Only)
+    runs-on: ubuntu-latest
+    needs: package
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy_enabled == true }}
+    env:
+      DEPLOY_ENV: ${{ inputs.deploy_env || 'staging' }}
+      DEPLOY_TARGET: "placeholder-cluster"
+      DEPLOY_IMAGE_TAG: "${{ env.IMAGE_NAME }}:${{ github.sha }}"
+
+    steps:
+      - name: Download package metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: gotask-api-package-${{ github.sha }}
+          path: build-artifacts
+
+      - name: Deployment placeholder
+        run: |
+          echo "[PLACEHOLDER] Deployment is disabled for real infrastructure."
+          echo "Configured DEPLOY_ENV=${DEPLOY_ENV}"
+          echo "Configured DEPLOY_TARGET=${DEPLOY_TARGET}"
+          echo "Configured DEPLOY_IMAGE_TAG=${DEPLOY_IMAGE_TAG}"
+          cat build-artifacts/build-metadata.json
+

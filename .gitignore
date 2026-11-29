@@ -1,6 +1,7 @@
 # Compiled binaries and build artifacts
 bin/
 build/
+.go/
 *.exe
 *.out
 

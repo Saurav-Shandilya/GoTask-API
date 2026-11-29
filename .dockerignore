@@ -2,6 +2,7 @@
 .github
 .gitignore
 .gitlab-ci.yml
+.go/
 .env
 .env.*
 bin/
