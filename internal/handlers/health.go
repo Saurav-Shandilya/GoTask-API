@@ -54,4 +54,3 @@ func writeJSON(w http.ResponseWriter, statusCode int, payload any, logger *slog.
 func writeError(w http.ResponseWriter, statusCode int, message string, logger *slog.Logger) {
 	writeJSON(w, statusCode, ErrorResponse{Error: message}, logger)
 }
-

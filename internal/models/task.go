@@ -43,4 +43,3 @@ type UpdateTaskRequest struct {
 	Description *string     `json:"description"`
 	Status      *TaskStatus `json:"status"`
 }
-

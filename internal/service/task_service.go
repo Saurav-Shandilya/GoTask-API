@@ -118,4 +118,3 @@ func validateTitle(raw string) (string, error) {
 	}
 	return title, nil
 }
-
