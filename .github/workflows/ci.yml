@@ -294,7 +294,7 @@ jobs:
     env:
       DEPLOY_ENV: ${{ inputs.deploy_env || 'staging' }}
       DEPLOY_TARGET: "placeholder-cluster"
-      DEPLOY_IMAGE_TAG: "${{ env.IMAGE_NAME }}:${{ github.sha }}"
+      DEPLOY_IMAGE_TAG: "gotask-api:${{ github.sha }}"
 
     steps:
       - name: Download package metadata
