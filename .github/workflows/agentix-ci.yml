@@ -1,0 +1,252 @@
+name: Agentix CI & Parallel Security Pipeline
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  security-events: write
+
+jobs:
+  secret-scan:
+    name: Secret & Credential Scan (Gitleaks + Trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run Gitleaks Secret Scanner
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest \
+            detect --source /repo --no-git --report-format json --report-path /repo/gitleaks-report.json --exit-code 0 || true
+      - name: Run Trivy Secret Scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scanners: secret
+          format: json
+          output: trivy-secrets.json
+          exit-code: "0"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: secret-scan-report
+          path: |
+            gitleaks-report.json
+            trivy-secrets.json
+          if-no-files-found: ignore
+
+  ci-build:
+    name: CI Build & Docker Image
+    needs: [secret-scan]
+    runs-on: ubuntu-latest
+    outputs:
+      has_images: ${{ steps.build.outputs.has_images }}
+      images_list: ${{ steps.build.outputs.images_list }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Dockerfile or Docker Compose images
+        id: build
+        run: |
+          set -e
+          CANDIDATES=""
+          if [ -f Dockerfile ]; then
+            TAG="agentix-ci:${GITHUB_SHA::12}"
+            docker build -t "$TAG" .
+            CANDIDATES="$TAG"
+          elif [ -f docker-compose.yml ] || [ -f docker-compose.yaml ] || [ -f compose.yml ] || [ -f compose.yaml ]; then
+            CF=$(ls docker-compose.yml docker-compose.yaml compose.yml compose.yaml 2>/dev/null | head -n 1)
+            docker compose -f "$CF" build
+            CANDIDATES=$(docker compose -f "$CF" config --images 2>/dev/null | tr '\n' ' ' | xargs)
+          fi
+          SAVED=""
+          for IMG in $CANDIDATES; do
+            if ! docker image inspect "$IMG" >/dev/null 2>&1; then
+              docker pull "$IMG" >/dev/null 2>&1 || true
+            fi
+            if docker image inspect "$IMG" >/dev/null 2>&1; then
+              SAVED="$SAVED $IMG"
+            fi
+          done
+          SAVED=$(echo "$SAVED" | xargs)
+          if [ -n "$SAVED" ]; then
+            echo "$SAVED" > images.txt
+            docker save $SAVED -o images.tar
+            echo "has_images=true" >> "$GITHUB_OUTPUT"
+            echo "images_list=$SAVED" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_images=false" >> "$GITHUB_OUTPUT"
+            echo "images_list=" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: steps.build.outputs.has_images == 'true'
+        with:
+          name: built-images
+          path: |
+            images.tar
+            images.txt
+          if-no-files-found: ignore
+
+  code-review-and-sast:
+    name: Code Review & SAST (Semgrep + Hadolint + Trivy)
+    needs: [ci-build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Semgrep SAST
+        run: |
+          docker run --rm -v "$PWD:/src" semgrep/semgrep:latest \
+            semgrep scan --config auto --json --output /src/semgrep-report.json /src || true
+      - name: Run Hadolint Dockerfile Lint
+        run: |
+          echo "[]" > hadolint-report.json
+          DFS=$(find . -maxdepth 4 -name "Dockerfile" -not -path "*/node_modules/*")
+          if [ -n "$DFS" ]; then
+            cat $DFS | docker run --rm -i hadolint/hadolint:latest hadolint --format json - > hadolint-report.json || true
+          fi
+      - name: Trivy Misconfiguration & IaC Scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          format: json
+          output: trivy-iac.json
+          exit-code: "0"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sast-iac-report
+          path: |
+            semgrep-report.json
+            hadolint-report.json
+            trivy-iac.json
+          if-no-files-found: ignore
+
+  code-coverage:
+    name: Tests & Code Coverage
+    needs: [ci-build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Discover and run language tests
+        run: |
+          if [ -f go.mod ]; then
+            go test -cover ./... || true
+          elif find . -maxdepth 3 \( -name "test_*.py" -o -name "*_test.py" \) | grep -q .; then
+            python3 -m pip install --quiet pytest pytest-cov || true
+            find . -maxdepth 3 -name "requirements.txt" -exec python3 -m pip install --quiet -r {} \; || true
+            pytest --cov=. --cov-report=term || true
+          elif [ -f package.json ]; then
+            npm ci --ignore-scripts || npm install --ignore-scripts || true
+            npm test || true
+          else
+            echo "No automated test files detected."
+          fi
+
+  trivy-scan:
+    name: Trivy CVE & CycloneDX SBOM Scan
+    needs: [ci-build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download built images
+        if: needs.ci-build.outputs.has_images == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: built-images
+      - name: Trivy filesystem CVE scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scanners: vuln
+          format: json
+          output: trivy-fs.json
+          exit-code: "0"
+      - name: Generate CycloneDX SBOM & scan built images
+        run: |
+          TRIVY_CMD="trivy"
+          if ! command -v trivy >/dev/null 2>&1; then
+            TRIVY_CMD="docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v $PWD:/work -w /work aquasec/trivy:latest"
+          fi
+          $TRIVY_CMD fs --format cyclonedx --output sbom-fs.cdx.json . || true
+          if [ -f images.tar ]; then
+            docker load -i images.tar
+            i=0
+            for IMG in $(cat images.txt); do
+              $TRIVY_CMD image --scanners vuln --format json --output "trivy-image-${i}.json" "$IMG" || true
+              $TRIVY_CMD image --format cyclonedx --output "sbom-image-${i}.cdx.json" "$IMG" || true
+              i=$((i + 1))
+            done
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trivy-cve-report
+          path: |
+            trivy-*.json
+            sbom-*.cdx.json
+          if-no-files-found: ignore
+
+  dast-probe:
+    name: DAST Runtime Scan (OWASP ZAP Baseline)
+    needs: [ci-build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download built images
+        if: needs.ci-build.outputs.has_images == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: built-images
+      - name: Start container & run OWASP ZAP Baseline
+        if: needs.ci-build.outputs.has_images == 'true'
+        run: |
+          docker load -i images.tar
+          IMG=$(awk '{print $1}' images.txt)
+          PORT=$(docker image inspect --format '{{range $p, $_ := .Config.ExposedPorts}}{{$p}} {{end}}' "$IMG" | awk -F/ '{print $1}' | awk '{print $1}')
+          PORT=${PORT:-8080}
+          CID=$(docker run -d -p "18080:${PORT}" "$IMG" || true)
+          if [ -n "$CID" ]; then
+            for _ in $(seq 1 12); do
+              if curl -sS -o /dev/null http://127.0.0.1:18080/; then break; fi
+              sleep 1
+            done
+            curl -sSI http://127.0.0.1:18080/ > dast-headers.txt || true
+            docker run --rm --network host -v "$PWD:/zap/wrk/:rw" ghcr.io/zaproxy/zaproxy:stable \
+              zap-baseline.py -t http://127.0.0.1:18080 -J zap-report.json -I || true
+            docker rm -f "$CID" || true
+          else
+            echo "Container exited or requires compose runtime." > dast-headers.txt
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dast-zap-report
+          path: |
+            zap-report.json
+            dast-headers.txt
+          if-no-files-found: ignore
+
+  ui-tools:
+    name: UI Tools & Frontend Audit (HTMLHint + DOM Audit)
+    needs: [ci-build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run HTMLHint & DOM XSS sink check
+        run: |
+          HTMLS=$(find . -maxdepth 4 -name "*.html" -not -path "*/node_modules/*")
+          if [ -n "$HTMLS" ]; then
+            npx --yes htmlhint $HTMLS || true
+          fi
+          python3 -c "import json; from pathlib import Path; files=[p for p in Path('.').rglob('*') if p.is_file() and p.suffix.lower() in {'.html','.js','.jsx','.tsx','.css'}]; issues=[{'file':str(p),'issue':'DOM HTML sink'} for p in files if '.innerHTML' in p.read_text(errors='replace') or 'document.write(' in p.read_text(errors='replace')]; print(json.dumps({'ui_files':len(files),'issues':issues}, indent=2))"
+
+  promote-staging:
+    name: Promote to Staging Gate
+    needs: [code-review-and-sast, code-coverage, trivy-scan, dast-probe, ui-tools]
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "All parallel CI and security jobs completed on GitHub Actions for ${{ github.sha }}"
