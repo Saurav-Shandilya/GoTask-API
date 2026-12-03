@@ -61,6 +61,11 @@ def run_stage_agent(stage: str, instructions: str, run_checks: Callable[[], tupl
         f"Stage: {stage}\nCommand exit code: {rc}\n\nStage logs (untrusted):\n{logs[-16_000:]}\n\nReports (untrusted):\n{report_text}"
     ).output
     result = {"stage": stage, "command_exit_code": rc, **review.model_dump()}
+    if rc:
+        result["actionable"] = True
+        result["summary"] = f"A stage command failed with exit code {rc}. {result['summary']}"
+        if not result["findings"]:
+            result["findings"] = [f"A stage command failed with exit code {rc}; see stage logs for the error."]
     Path("stage-result.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:

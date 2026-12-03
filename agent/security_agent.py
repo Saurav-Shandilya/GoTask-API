@@ -13,7 +13,7 @@ def run_checks() -> tuple[int, str]:
             --format json --output /src/reports/trivy-fs.json /src
         """,
         "gitleaks": r"""
-          docker run --rm -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory \
+          docker run --rm --user "$(id -u):$(id -g)" -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory \
             -e GIT_CONFIG_VALUE_0=/repo -v "${PWD}:/repo" ghcr.io/zricethezav/gitleaks:latest \
             detect --source /repo --redact --report-format json --report-path /repo/reports/gitleaks.json
         """,
