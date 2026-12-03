@@ -106,7 +106,7 @@ jobs:
               if result["patch"].strip():
                   summary.write("A proposed patch is in the `remediation.json` workflow artifact. Review it before approving remediation.\n")
               else:
-                  summary.write("The agent did not produce a safe, specific patch.\n")
+                  summary.write("The agent did not return an applicable patch, so no draft PR was opened. The recommendation is informational until a patch is available.\n")
           PY
       - uses: actions/upload-artifact@v4
         if: always()
@@ -125,7 +125,6 @@ jobs:
         (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       }}
     runs-on: ubuntu-latest
-    continue-on-error: true
     permissions:
       actions: read
       contents: read
