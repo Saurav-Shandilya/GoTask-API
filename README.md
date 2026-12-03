@@ -366,7 +366,7 @@ To enable it in GitHub:
 2. Optionally add the repository Actions variable `PYDANTIC_AI_MODEL` (defaults to `openai/gpt-4.1-mini`; use an OpenRouter model slug such as `anthropic/claude-sonnet-4.6` if preferred).
 3. To let the agent open draft remediation PRs, ask the repository owner to create a fine-grained token restricted to this repository with **Contents: Read and write** and **Pull requests: Read and write**, then save it as the repository Actions secret `AGENT_REMEDIATION_TOKEN`. If that secret is absent, the agent still publishes its report and patch artifact for you to apply manually.
 
-For an internal pull request, a generated patch opens as a **draft remediation pull request** targeting the original PR branch. Review and merge it to apply the fix; that updates the original PR and starts a new pipeline run from Stage 1. The agent never merges its own patch. Fork pull requests are excluded because their code must not receive the model or write token.
+For an internal pull request, a generated patch opens as a **draft remediation pull request** targeting the PR's source branch. For a manual or push run, it targets the branch selected for that run. Review and merge it to apply the fix; the target branch's workflow starts a new run from Stage 1. The agent never merges its own patch. Fork pull requests are excluded because their code must not receive the model or write token.
 
 The developer interface is the Actions run summary/artifact plus the draft PR review; no Actions Environment configuration is needed. It does not provide a separate conversational web dashboard. Trivy and ZAP still return reports without failing their commands; actionable findings identified by the stage agent stop the chain and invoke remediation.
 

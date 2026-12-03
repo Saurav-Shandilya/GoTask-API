@@ -122,8 +122,7 @@ jobs:
     if: >-
       ${{
         needs.analyze.outputs.patch_available == 'true' &&
-        github.event_name == 'pull_request' &&
-        github.event.pull_request.head.repo.full_name == github.repository
+        (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       }}
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -133,7 +132,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
@@ -163,7 +162,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.AGENT_REMEDIATION_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref || github.ref_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           RUN_ID: ${{ github.run_id }}
           STAGE: ${{ inputs.stage }}
@@ -177,7 +176,12 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -m "fix: propose CI remediation for PR #${PR_NUMBER}"
+          if [ -n "$PR_NUMBER" ]; then
+            SOURCE_LABEL="PR #${PR_NUMBER}"
+          else
+            SOURCE_LABEL="branch ${PR_BRANCH}"
+          fi
+          git commit -m "fix: propose CI remediation for ${SOURCE_LABEL}"
           gh auth setup-git
           git push origin "HEAD:${REMEDIATION_BRANCH}"
           gh pr create \
@@ -186,4 +190,4 @@ jobs:
             --head "$REMEDIATION_BRANCH" \
             --draft \
             --title "Proposed CI remediation: ${STAGE}" \
-            --body "Agent-proposed patch for PR #${PR_NUMBER}, based on workflow run ${RUN_ID}. Review the diff and run checks before marking ready and merging. The original PR workflow reruns after this remediation PR is merged."
+            --body "Agent-proposed patch for ${SOURCE_LABEL}, based on workflow run ${RUN_ID}. Review the diff and run checks before marking ready and merging. The target branch's workflow runs again after this remediation PR is merged."
