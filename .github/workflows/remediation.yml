@@ -12,8 +12,6 @@ on:
     secrets:
       OPENROUTER_API_KEY:
         required: false
-      AGENT_REMEDIATION_TOKEN:
-        required: false
 
 jobs:
   analyze:
@@ -23,8 +21,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-    outputs:
-      patch_available: ${{ steps.agent.outputs.patch_available }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -104,9 +100,9 @@ jobs:
               summary.write(f"**Suggested correction:** {result['recommendation']}\n\n")
               summary.write(f"**Confidence:** {result['confidence']:.0%}\n\n")
               if result["patch"].strip():
-                  summary.write("A proposed patch is in the `remediation.json` workflow artifact. Review it before approving remediation.\n")
+                  summary.write("A proposed code patch is attached to the remediation artifact and issue for human review.\n")
               else:
-                  summary.write("The agent did not return an applicable patch, so no draft PR was opened. The recommendation is informational until a patch is available.\n")
+                  summary.write("The agent did not return an applicable code patch. A remediation issue will record the recommendation for review.\n")
                   if result.get("patch_error"):
                       summary.write(f"Patch status: {result['patch_error']}\n")
           PY
@@ -118,77 +114,76 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  propose-remediation-pr:
-    name: Open draft remediation pull request
+  open-remediation-issue:
+    name: Create remediation issue
     needs: analyze
-    if: >-
-      ${{
-        needs.analyze.outputs.patch_available == 'true' &&
-        (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-      }}
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
-      contents: read
+      issues: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           name: remediation-${{ inputs.failed_job }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/remediation-artifact
-      - name: Validate and prepare agent patch
+          path: remediation-artifact
+      - name: Build issue report
+        env:
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          STAGE: ${{ inputs.stage }}
+          FAILED_JOB: ${{ inputs.failed_job }}
+          BRANCH: ${{ github.event.pull_request.head.ref || github.ref_name }}
         run: |
           python - <<'PY'
-          import os
+          import html
           import json
+          import os
+          import textwrap
           from pathlib import Path
-          temp = Path(os.environ["RUNNER_TEMP"])
-          patch = json.loads((temp / "remediation-artifact/remediation.json").read_text())["patch"]
-          if not patch.strip() or len(patch) > 50000:
-              raise SystemExit("Patch is empty or exceeds the 50 KB limit")
-          (temp / "agent.patch").write_text(patch)
+
+          result = json.loads(Path("remediation-artifact/remediation.json").read_text())
+          patch_status = result.get("patch_error") or ("Patch is in the run artifact." if result.get("patch", "").strip() else "No code patch was generated.")
+          body = textwrap.dedent(f"""\
+          <!-- ci-remediation-run:{os.environ['RUN_ID']}:{os.environ['STAGE']} -->
+          ## Stage failure
+
+          **Stage:** {os.environ['STAGE']}
+          **Failed job:** {os.environ['FAILED_JOB']}
+          **Branch:** `{os.environ['BRANCH']}`
+          **Workflow run:** {os.environ['RUN_URL']}
+
+          ## Agent analysis
+
+          **Summary:** {result['summary']}
+
+          **Likely cause:** {result['root_cause']}
+
+          **Suggested correction:** {result['recommendation']}
+
+          **Confidence:** {result['confidence']:.0%}
+
+          **Patch status:** {patch_status}
+
+          Download the `remediation-{os.environ['FAILED_JOB']}-{os.environ['RUN_ID']}` workflow artifact from the run for the full report and any generated patch.
+          """).strip()
+          if result.get("patch", "").strip():
+              body += "\n\n<details><summary>Proposed code patch</summary>\n\n<pre>\n" + html.escape(result["patch"]) + "\n</pre>\n</details>"
+          Path("issue-body.md").write_text(body)
           PY
-          git apply --check "${RUNNER_TEMP}/agent.patch"
-          git apply "${RUNNER_TEMP}/agent.patch"
-          git diff --check
-          if git diff --quiet; then echo "Patch made no changes" >&2; exit 1; fi
-          if git diff --name-only | grep -Eq '^(\.github/workflows/|agent/)'; then
-            echo "Agent patches cannot edit their own workflow or agent implementation; handle those changes manually." >&2
-            exit 1
-          fi
-      - name: Open draft remediation pull request
+      - name: Create remediation issue
         env:
-          GH_TOKEN: ${{ secrets.AGENT_REMEDIATION_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR_BRANCH: ${{ github.event.pull_request.head.ref || github.ref_name }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
           RUN_ID: ${{ github.run_id }}
-          STAGE: ${{ inputs.stage }}
+          ISSUE_TITLE: "CI remediation: ${{ inputs.stage }} (run ${{ github.run_id }})"
+          ISSUE_BODY: ${{ github.workspace }}/issue-body.md
         run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::error::AGENT_REMEDIATION_TOKEN is missing; cannot push the remediation branch or open a draft PR."
-            exit 1
-          fi
-          BRANCH_SLUG="$(printf '%s' "$STAGE" | tr '[:upper:] ' '[:lower:]-' | tr -cd 'a-z0-9-')"
-          REMEDIATION_BRANCH="agent/remediation-${RUN_ID}-${BRANCH_SLUG}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          if [ -n "$PR_NUMBER" ]; then
-            SOURCE_LABEL="PR #${PR_NUMBER}"
+          EXISTING="$(gh issue list --repo "$GH_REPO" --state all --limit 100 --search "in:title ${RUN_ID}" --json number,title | python -c 'import json,os,sys; title=os.environ["ISSUE_TITLE"]; print(next((str(i["number"]) for i in json.load(sys.stdin) if i["title"] == title), ""))')"
+          if [ -n "$EXISTING" ]; then
+            ISSUE_URL="$(gh issue view "$EXISTING" --repo "$GH_REPO" --json url --jq .url)"
           else
-            SOURCE_LABEL="branch ${PR_BRANCH}"
+            ISSUE_URL="$(gh issue create --repo "$GH_REPO" --title "$ISSUE_TITLE" --body-file "$ISSUE_BODY")"
           fi
-          git commit -m "fix: propose CI remediation for ${SOURCE_LABEL}"
-          gh auth setup-git
-          git push origin "HEAD:${REMEDIATION_BRANCH}"
-          gh pr create \
-            --repo "$GH_REPO" \
-            --base "$PR_BRANCH" \
-            --head "$REMEDIATION_BRANCH" \
-            --draft \
-            --title "Proposed CI remediation: ${STAGE}" \
-            --body "Agent-proposed patch for ${SOURCE_LABEL}, based on workflow run ${RUN_ID}. Review the diff and run checks before marking ready and merging. The target branch's workflow runs again after this remediation PR is merged."
+          printf '## Remediation issue\n\n[View issue](%s)\n' "$ISSUE_URL" >> "$GITHUB_STEP_SUMMARY"

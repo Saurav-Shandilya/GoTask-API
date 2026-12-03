@@ -155,8 +155,6 @@ def main() -> None:
     result = assessment.model_dump(exclude={"edits"})
     result.update(patch=patch, patch_error=patch_error)
     args.output.write_text(json.dumps(result, indent=2) + "\n")
-    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-        output.write(f"patch_available={'true' if patch else 'false'}\n")
 
 
 if __name__ == "__main__":

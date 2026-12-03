@@ -364,11 +364,11 @@ To enable it in GitHub:
 
 1. Add the repository Actions secret `OPENROUTER_API_KEY` using your OpenRouter key.
 2. Optionally add the repository Actions variable `PYDANTIC_AI_MODEL` (defaults to `openai/gpt-4.1-mini`; use an OpenRouter model slug such as `anthropic/claude-sonnet-4.6` if preferred).
-3. To let the agent open draft remediation PRs, ask the repository owner to create a fine-grained token restricted to this repository with **Contents: Read and write** and **Pull requests: Read and write**, then save it as the repository Actions secret `AGENT_REMEDIATION_TOKEN`. If that secret is absent, the agent still publishes its report and patch artifact for you to apply manually.
+3. The workflow uses its `GITHUB_TOKEN` to open a remediation issue. Each remediation job requests **Issues: Read and write**; no separate GitHub token is needed.
 
-For an internal pull request, a generated patch opens as a **draft remediation pull request** targeting the PR's source branch. For a manual or push run, it targets the branch selected for that run. Review and merge it to apply the fix; the target branch's workflow starts a new run from Stage 1. The agent never merges its own patch. Fork pull requests are excluded because their code must not receive the model or write token.
+Each remediation issue records the failed stage, likely cause, suggested correction, confidence, workflow run, and patch status. Download the `remediation.json` run artifact for the full report and any generated code patch. Fork pull requests are excluded from remediation because their code must not receive the model key or write permissions.
 
-The developer interface is the Actions run summary/artifact plus the draft PR review; no Actions Environment configuration is needed. It does not provide a separate conversational web dashboard. Trivy and ZAP still return reports without failing their commands; actionable findings identified by the stage agent stop the chain and invoke remediation.
+The developer interface is the Actions run summary/artifact and the remediation issue; no Actions Environment configuration is needed. It does not provide a separate conversational web dashboard. Trivy and ZAP still return reports without failing their commands; actionable findings identified by the stage agent stop the chain and invoke remediation.
 
 ---
 
