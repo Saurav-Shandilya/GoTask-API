@@ -223,7 +223,7 @@ jobs:
 
       - name: Run Trivy filesystem & dependency scan
         run: |
-          mkdir -p reports
+          mkdir -p reports && chmod 777 reports
           docker run --rm \
             -v "${PWD}:/src" \
             -w /src \
@@ -253,7 +253,7 @@ jobs:
 
       - name: Run Gitleaks secrets scan
         run: |
-          mkdir -p reports
+          mkdir -p reports && chmod 777 reports
           docker run --rm \
             -e GIT_CONFIG_COUNT=1 \
             -e GIT_CONFIG_KEY_0=safe.directory \
@@ -282,7 +282,7 @@ jobs:
 
       - name: Run Semgrep SAST scan
         run: |
-          mkdir -p reports
+          mkdir -p reports && chmod 777 reports
           docker run --rm \
             -v "${PWD}:/src" \
             -w /src \
@@ -320,7 +320,7 @@ jobs:
           DOCKER_BUILDKIT: "1"
         run: |
           set -euo pipefail
-          mkdir -p build reports
+          mkdir -p build reports && chmod 777 build reports
           IMAGE_TAG="${IMAGE_NAME}:${{ github.sha }}"
           docker build --progress=plain --iidfile build/image.iid -t "${IMAGE_TAG}" . 2>&1 | tee build/build.log
           docker save "${IMAGE_TAG}" -o build/gotask-api.tar

@@ -339,7 +339,7 @@ dast_zap:
   script:
     - set -eu
     - 'echo "=== Stage 8: DAST Security Testing (OWASP ZAP) ==="'
-    - mkdir -p zap-wrk
+    - mkdir -p zap-wrk && chmod 777 zap-wrk
     - cp docs/openapi.yaml zap-wrk/openapi.yaml
     - |
       if [ -n "${STAGING_URL:-}" ]; then
