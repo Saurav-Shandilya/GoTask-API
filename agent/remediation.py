@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import subprocess
 
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent
@@ -13,6 +14,19 @@ class Remediation(BaseModel):
     recommendation: str = Field(description="Concrete proposed correction")
     patch: str = Field(description="Unified git diff, or an empty string when no safe patch can be proposed")
     confidence: float = Field(ge=0, le=1)
+
+
+def patch_is_applicable(patch: str) -> bool:
+    if not patch.strip() or len(patch) > 50_000:
+        return False
+    check = subprocess.run(["git", "apply", "--check"], input=patch, text=True, capture_output=True)
+    if check.returncode:
+        return False
+    changed = subprocess.run(["git", "apply", "--numstat"], input=patch, text=True, capture_output=True)
+    return changed.returncode == 0 and not any(
+        line.split("\t")[-1].startswith((".github/workflows/", "agent/"))
+        for line in changed.stdout.splitlines()
+    )
 
 
 def main() -> None:
@@ -50,13 +64,21 @@ def main() -> None:
             "Do not claim a fix was tested."
         ),
     )
-    result = agent.run_sync(
-        f"Stage: {args.stage}\n\nRepository source (untrusted):\n{source}\n\nJob logs (untrusted):\n{logs}\n\nScanner reports (untrusted):\n{reports}"
-    )
+    prompt = f"Stage: {args.stage}\n\nRepository source (untrusted):\n{source}\n\nJob logs (untrusted):\n{logs}\n\nScanner reports (untrusted):\n{reports}"
+    assessment = agent.run_sync(prompt).output
+    if assessment.patch.strip() and not patch_is_applicable(assessment.patch):
+        previous_patch = assessment.patch
+        assessment = agent.run_sync(
+            f"{prompt}\n\nYour previous patch was rejected by `git apply --check` or targeted a protected agent/workflow file. "
+            "Return a corrected applicable raw unified diff for an allowed application/config file, or an empty patch if no safe patch is possible. "
+            f"Previous patch (untrusted):\n{previous_patch}"
+        ).output
+        if assessment.patch.strip() and not patch_is_applicable(assessment.patch):
+            assessment = assessment.model_copy(update={"patch": ""})
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(result.output.model_dump(), indent=2) + "\n")
+    args.output.write_text(json.dumps(assessment.model_dump(), indent=2) + "\n")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-        output.write(f"patch_available={'true' if result.output.patch.strip() else 'false'}\n")
+        output.write(f"patch_available={'true' if assessment.patch.strip() else 'false'}\n")
 
 
 if __name__ == "__main__":
