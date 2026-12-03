@@ -70,14 +70,14 @@ jobs:
           name: dast-zap-reports-${{ github.sha }}
           path: remediation-reports
       - name: Download Docker image scan report
-        if: ${{ inputs.stage == 'Package Docker Image' }}
+        if: ${{ inputs.stage == 'Package Docker Image' || inputs.stage == 'DAST Security Testing' }}
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
           name: gotask-api-package-${{ github.sha }}
           path: remediation-package
       - name: Include Docker image scan report
-        if: ${{ inputs.stage == 'Package Docker Image' }}
+        if: ${{ inputs.stage == 'Package Docker Image' || inputs.stage == 'DAST Security Testing' }}
         continue-on-error: true
         run: |
           mkdir -p remediation-reports
@@ -107,6 +107,8 @@ jobs:
                   summary.write("A proposed patch is in the `remediation.json` workflow artifact. Review it before approving remediation.\n")
               else:
                   summary.write("The agent did not return an applicable patch, so no draft PR was opened. The recommendation is informational until a patch is available.\n")
+                  if result.get("patch_error"):
+                      summary.write(f"Patch status: {result['patch_error']}\n")
           PY
       - uses: actions/upload-artifact@v4
         if: always()
