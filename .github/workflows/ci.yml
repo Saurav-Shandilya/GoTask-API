@@ -16,6 +16,7 @@ on:
         default: false
 
 permissions:
+  actions: read
   contents: read
 
 env:
@@ -576,3 +577,185 @@ jobs:
           echo "DEPLOY_TARGET=${DEPLOY_TARGET}"
           echo "DEPLOY_IMAGE_TAG=${DEPLOY_IMAGE_TAG}"
           cat pkg/build/build-metadata.json
+
+  # Each stage is analyzed as soon as its jobs finish. Agent failures never
+  # change the result of the CI/security jobs.
+  remediate-validate:
+    name: Agent review — validation
+    needs: validate
+    if: ${{ always() && needs.validate.result != 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    uses: ./.github/workflows/remediation.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      stage: "Validate Project & Config"
+      failed_job: "1. Validate Project & Config"
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      AGENT_REMEDIATION_TOKEN: ${{ secrets.AGENT_REMEDIATION_TOKEN }}
+
+  remediate-lint:
+    name: Agent review — lint
+    needs: lint
+    if: ${{ always() && needs.lint.result != 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    uses: ./.github/workflows/remediation.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      stage: "Lint & Static Checks"
+      failed_job: "2. Lint & Static Checks"
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      AGENT_REMEDIATION_TOKEN: ${{ secrets.AGENT_REMEDIATION_TOKEN }}
+
+  remediate-test-unit:
+    name: Agent review — unit tests
+    needs: test-unit
+    if: ${{ always() && needs.test-unit.result != 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    uses: ./.github/workflows/remediation.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      stage: "Unit Tests"
+      failed_job: "3a. Unit Tests (Go Test)"
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      AGENT_REMEDIATION_TOKEN: ${{ secrets.AGENT_REMEDIATION_TOKEN }}
+
+  remediate-test-integration:
+    name: Agent review — integration tests
+    needs: test-integration
+    if: ${{ always() && needs.test-integration.result != 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    uses: ./.github/workflows/remediation.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      stage: "Integration Tests"
+      failed_job: "3b. Integration Tests"
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      AGENT_REMEDIATION_TOKEN: ${{ secrets.AGENT_REMEDIATION_TOKEN }}
+
+  remediate-build:
+    name: Agent review — binary build
+    needs: build
+    if: ${{ always() && needs.build.result != 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    uses: ./.github/workflows/remediation.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      stage: "Build Go Binary"
+      failed_job: "4. Build Go Binary"
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      AGENT_REMEDIATION_TOKEN: ${{ secrets.AGENT_REMEDIATION_TOKEN }}
+
+  remediate-trivy:
+    name: Agent review — Trivy
+    needs: security-trivy
+    if: ${{ always() && needs.security-trivy.result != 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    uses: ./.github/workflows/remediation.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      stage: "Trivy Filesystem Scan"
+      failed_job: "5a. Security Scan - Trivy (Dependencies & Config)"
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      AGENT_REMEDIATION_TOKEN: ${{ secrets.AGENT_REMEDIATION_TOKEN }}
+
+  remediate-gitleaks:
+    name: Agent review — Gitleaks
+    needs: security-gitleaks
+    if: ${{ always() && needs.security-gitleaks.result != 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    uses: ./.github/workflows/remediation.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      stage: "Gitleaks Secret Scan"
+      failed_job: "5b. Security Scan - Gitleaks (Secrets)"
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      AGENT_REMEDIATION_TOKEN: ${{ secrets.AGENT_REMEDIATION_TOKEN }}
+
+  remediate-semgrep:
+    name: Agent review — Semgrep
+    needs: security-semgrep
+    if: ${{ always() && needs.security-semgrep.result != 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    uses: ./.github/workflows/remediation.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      stage: "Semgrep SAST Scan"
+      failed_job: "5c. Security Scan - Semgrep (SAST)"
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      AGENT_REMEDIATION_TOKEN: ${{ secrets.AGENT_REMEDIATION_TOKEN }}
+
+  remediate-package:
+    name: Agent review — Docker package
+    needs: package
+    if: ${{ always() && needs.package.result != 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    uses: ./.github/workflows/remediation.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      stage: "Package Docker Image"
+      failed_job: "6. Package Docker Image"
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      AGENT_REMEDIATION_TOKEN: ${{ secrets.AGENT_REMEDIATION_TOKEN }}
+
+  remediate-staging:
+    name: Agent review — staging
+    needs: deploy-staging
+    if: ${{ always() && needs.deploy-staging.result != 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    uses: ./.github/workflows/remediation.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      stage: "Deploy to Staging"
+      failed_job: "7. Deploy to Staging"
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      AGENT_REMEDIATION_TOKEN: ${{ secrets.AGENT_REMEDIATION_TOKEN }}
+
+  remediate-dast:
+    name: Agent review — DAST
+    needs: dast-zap
+    if: ${{ always() && needs.dast-zap.result != 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    uses: ./.github/workflows/remediation.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      stage: "DAST Security Testing"
+      failed_job: "8. DAST Security Testing (OWASP ZAP)"
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      AGENT_REMEDIATION_TOKEN: ${{ secrets.AGENT_REMEDIATION_TOKEN }}
+
+  remediate-production:
+    name: Agent review — production placeholder
+    needs: deploy-production
+    if: ${{ always() && needs.deploy-production.result != 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    uses: ./.github/workflows/remediation.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      stage: "Final Deployment - Production (Placeholder)"
+      failed_job: "9. Final Deployment - Production (Placeholder)"
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      AGENT_REMEDIATION_TOKEN: ${{ secrets.AGENT_REMEDIATION_TOKEN }}

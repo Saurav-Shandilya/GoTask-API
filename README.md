@@ -356,6 +356,20 @@ Both [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (GitHub Actions) and
 - **SonarQube** (Stage 2) and **Production Deployment** (Stage 9) are placeholders requiring external credentials/infrastructure when enabled.
 - On unprivileged GitLab runners without a Docker daemon, Stage 7 (`deploy_staging`) does not start local containers inside the job, and Stage 8 (`dast_zap`) requires `STAGING_URL` to run live OWASP ZAP scans.
 
+### GitHub Actions Remediation Agent
+
+The GitHub Actions workflow invokes a Pydantic AI remediation agent after each completed CI job. It reviews that job's log and the available Trivy, Gitleaks, Semgrep, or ZAP report, then writes a concise explanation and (when it can identify a specific change) a unified patch to the Actions run summary and a seven-day artifact. The agent job is advisory: its failure does not change the CI result, and the existing workflow remains the authority on whether the commit passes.
+
+To enable it in GitHub:
+
+1. Add the repository Actions secret `OPENROUTER_API_KEY` using your OpenRouter key.
+2. Optionally add the repository Actions variable `PYDANTIC_AI_MODEL` (defaults to `openai/gpt-4.1-mini`; use an OpenRouter model slug such as `anthropic/claude-sonnet-4.6` if preferred).
+3. To let the agent open draft remediation PRs, ask the repository owner to create a fine-grained token restricted to this repository with **Contents: Read and write** and **Pull requests: Read and write**, then save it as the repository Actions secret `AGENT_REMEDIATION_TOKEN`. If that secret is absent, the agent still publishes its report and patch artifact for you to apply manually.
+
+For an internal pull request, a generated patch opens as a **draft remediation pull request** targeting the original PR branch. Review its diff and merge it to apply the fix; that updates the original PR and triggers its normal CI run again. The agent never merges its own patch. Fork pull requests are excluded because their code must not receive the model or write token.
+
+The developer interface is the Actions run summary/artifact plus the draft PR review; no Actions Environment configuration is needed. It does not provide a separate conversational web dashboard. Current Trivy and ZAP commands are configured to report findings without failing their jobs, so the agent can explain those findings but does not turn them into blocking gates.
+
 ---
 
 ## 15. Connecting the Repository to Agentix

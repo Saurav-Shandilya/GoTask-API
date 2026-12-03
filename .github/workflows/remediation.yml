@@ -1,0 +1,183 @@
+name: CI Remediation Agent
+
+on:
+  workflow_call:
+    inputs:
+      stage:
+        type: string
+        required: true
+      failed_job:
+        type: string
+        required: true
+    secrets:
+      OPENROUTER_API_KEY:
+        required: false
+      AGENT_REMEDIATION_TOKEN:
+        required: false
+
+jobs:
+  analyze:
+    name: Analyze ${{ inputs.stage }} output
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      patch_available: ${{ steps.agent.outputs.patch_available }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: agent/requirements.txt
+      - name: Install agent
+        run: pip install -r agent/requirements.txt
+      - name: Collect failed job logs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          FAILED_JOB: ${{ inputs.failed_job }}
+        run: |
+          JOB_ID="$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs?per_page=100" --jq ".jobs[] | select(.name == \"${FAILED_JOB}\") | .id" | head -n 1)"
+          if [ -z "$JOB_ID" ]; then
+            echo "Could not find completed job named: $FAILED_JOB" >&2
+            exit 1
+          fi
+          gh run view "$RUN_ID" --repo "$GH_REPO" --job "$JOB_ID" --log > remediation-logs.txt
+      - name: Download security scan reports
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: "security-*-${{ github.sha }}"
+          path: remediation-reports
+          merge-multiple: true
+      - name: Download DAST reports
+        if: ${{ inputs.stage == 'DAST Security Testing' }}
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: dast-zap-reports-${{ github.sha }}
+          path: remediation-reports
+      - name: Download Docker image scan report
+        if: ${{ inputs.stage == 'Package Docker Image' }}
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: gotask-api-package-${{ github.sha }}
+          path: remediation-package
+      - name: Include Docker image scan report
+        if: ${{ inputs.stage == 'Package Docker Image' }}
+        continue-on-error: true
+        run: |
+          mkdir -p remediation-reports
+          cp remediation-package/reports/trivy-image.json remediation-reports/
+      - name: Analyze stage output
+        id: agent
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          PYDANTIC_AI_MODEL: ${{ vars.PYDANTIC_AI_MODEL }}
+        run: >-
+          python agent/remediation.py --stage "${{ inputs.stage }}"
+          --logs remediation-logs.txt --reports remediation-reports
+          --output remediation.json
+      - name: Add findings to the Actions run summary
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          result = json.loads(Path("remediation.json").read_text())
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(f"## Remediation agent — {result['summary']}\n\n")
+              summary.write(f"**Likely cause:** {result['root_cause']}\n\n")
+              summary.write(f"**Suggested correction:** {result['recommendation']}\n\n")
+              summary.write(f"**Confidence:** {result['confidence']:.0%}\n\n")
+              if result["patch"].strip():
+                  summary.write("A proposed patch is in the `remediation.json` workflow artifact. Review it before approving remediation.\n")
+              else:
+                  summary.write("The agent did not produce a safe, specific patch.\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: remediation-${{ inputs.failed_job }}-${{ github.run_id }}
+          path: remediation.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  propose-remediation-pr:
+    name: Open draft remediation pull request
+    needs: analyze
+    if: >-
+      ${{
+        needs.analyze.outputs.patch_available == 'true' &&
+        github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository
+      }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: remediation-${{ inputs.failed_job }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/remediation-artifact
+      - name: Validate and prepare agent patch
+        run: |
+          python - <<'PY'
+          import os
+          import json
+          from pathlib import Path
+          temp = Path(os.environ["RUNNER_TEMP"])
+          patch = json.loads((temp / "remediation-artifact/remediation.json").read_text())["patch"]
+          if not patch.strip() or len(patch) > 50000:
+              raise SystemExit("Patch is empty or exceeds the 50 KB limit")
+          (temp / "agent.patch").write_text(patch)
+          PY
+          git apply --check "${RUNNER_TEMP}/agent.patch"
+          git apply "${RUNNER_TEMP}/agent.patch"
+          git diff --check
+          if git diff --quiet; then echo "Patch made no changes" >&2; exit 1; fi
+          if git diff --name-only | grep -Eq '^(\.github/workflows/|agent/)'; then
+            echo "Agent patches cannot edit their own workflow or agent implementation; handle those changes manually." >&2
+            exit 1
+          fi
+      - name: Open draft remediation pull request
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_REMEDIATION_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_ID: ${{ github.run_id }}
+          STAGE: ${{ inputs.stage }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::AGENT_REMEDIATION_TOKEN is not configured; keeping the agent patch as a workflow artifact."
+            exit 0
+          fi
+          BRANCH_SLUG="$(printf '%s' "$STAGE" | tr '[:upper:] ' '[:lower:]-' | tr -cd 'a-z0-9-')"
+          REMEDIATION_BRANCH="agent/remediation-${RUN_ID}-${BRANCH_SLUG}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "fix: propose CI remediation for PR #${PR_NUMBER}"
+          gh auth setup-git
+          git push origin "HEAD:${REMEDIATION_BRANCH}"
+          gh pr create \
+            --repo "$GH_REPO" \
+            --base "$PR_BRANCH" \
+            --head "$REMEDIATION_BRANCH" \
+            --draft \
+            --title "Proposed CI remediation: ${STAGE}" \
+            --body "Agent-proposed patch for PR #${PR_NUMBER}, based on workflow run ${RUN_ID}. Review the diff and run checks before marking ready and merging. The original PR workflow reruns after this remediation PR is merged."
