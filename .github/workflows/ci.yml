@@ -23,7 +23,7 @@ env:
 
 jobs:
   # Each stage job runs its fixed checks, then its stage-specific Pydantic AI reviewer.
-  # A failed stage stops the chain; its remediation job records the analysis as an issue.
+  # A failed stage stops the chain; remediation reports are artifacts for CLI review.
   stage-validate:
     name: 1. Stage Agent - Validate Project & Config
     runs-on: ubuntu-latest
@@ -61,7 +61,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      issues: write
     with:
       stage: "Validate Project & Config"
       failed_job: "1. Stage Agent - Validate Project & Config"
@@ -106,7 +105,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      issues: write
     with:
       stage: "Lint & Static Checks"
       failed_job: "2. Stage Agent - Lint & Static Checks"
@@ -165,7 +163,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      issues: write
     with:
       stage: "Unit & Integration Tests"
       failed_job: "3. Stage Agent - Unit & Integration Tests"
@@ -215,7 +212,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      issues: write
     with:
       stage: "Build Go Binary"
       failed_job: "4. Stage Agent - Build Go Binary"
@@ -279,7 +275,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      issues: write
     with:
       stage: "Security Scans"
       failed_job: "5. Stage Agent - Security Scans"
@@ -332,7 +327,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      issues: write
     with:
       stage: "Package Docker Image"
       failed_job: "6. Stage Agent - Package Docker Image"
@@ -377,7 +371,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      issues: write
     with:
       stage: "Deploy to Staging"
       failed_job: "7. Stage Agent - Deploy to Staging"
@@ -433,7 +426,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      issues: write
     with:
       stage: "DAST Security Testing"
       failed_job: "8. Stage Agent - DAST Security Testing"
@@ -482,7 +474,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      issues: write
     with:
       stage: "Production Placeholder"
       failed_job: "9. Stage Agent - Production Placeholder"

@@ -28,7 +28,7 @@ The application uses a clean layered Go architecture:
 
 ```text
 GitLab Commit / MR
-  └─> Agentix LangGraph Orchestrator
+  └─> Agentix Pydantic AI Build Agent
         └─> Build Agent (coordinates via GitLab API)
               └─> GitLab CI/CD (.gitlab-ci.yml — stage: build)
                     └─> GitLab Runner (isolated docker:dind)
@@ -364,11 +364,11 @@ To enable it in GitHub:
 
 1. Add the repository Actions secret `OPENROUTER_API_KEY` using your OpenRouter key.
 2. Optionally add the repository Actions variable `PYDANTIC_AI_MODEL` (defaults to `openai/gpt-4.1-mini`; use an OpenRouter model slug such as `anthropic/claude-sonnet-4.6` if preferred).
-3. The workflow uses its `GITHUB_TOKEN` to open a remediation issue. Each remediation job requests **Issues: Read and write**; no separate GitHub token is needed.
+3. Failed stages save the remediation report as a workflow artifact. The workflow does not create issues automatically. A developer can inspect the run with the separate Agentix CLI and explicitly approve issue creation there; the CLI token needs Actions: Read and Issues: Read and write.
 
-Each remediation issue records the failed stage, likely cause, suggested correction, confidence, workflow run, and patch status. Download the `remediation.json` run artifact for the full report and any generated code patch. Fork pull requests are excluded from remediation because their code must not receive the model key or write permissions.
+After approval, a remediation issue records the failed stage, likely cause, suggested correction, confidence, workflow run, and patch status. The `remediation.json` artifact contains the complete report and any generated code patch. Fork pull requests are excluded from remediation because their code must not receive the model key.
 
-The developer interface is the Actions run summary/artifact and the remediation issue; no Actions Environment configuration is needed. It does not provide a separate conversational web dashboard. Trivy and ZAP still return reports without failing their commands; actionable findings identified by the stage agent stop the chain and invoke remediation.
+The developer interface is the separate Agentix CLI, which displays workflow runs, failed stages, remediation reports, and asks before creating a GitHub issue. Trivy and ZAP still return reports without failing their commands; actionable findings identified by the stage agent stop the chain and invoke remediation.
 
 ---
 
@@ -377,7 +377,7 @@ The developer interface is the Actions run summary/artifact and the remediation 
 1. Ensure the GitLab project has a registered runner matching the requirements above and a GitLab API token with `api` / `read_repository` scope configured in Agentix.
 2. In Agentix, register the GoTask GitLab repository URL and target branch (e.g., `main`).
 3. Trigger a build from Agentix (or push a new commit / merge request to GitLab).
-4. Agentix's LangGraph orchestrator invokes the Build Agent, which tracks the GitLab `build` pipeline job rather than compiling locally inside Agentix.
+4. Agentix's Pydantic AI Build Agent tracks the GitLab `build` pipeline job rather than compiling locally inside Agentix.
 5. Once the job finishes, Agentix fetches the job status, build logs, commit SHA, image tag (`gotask-api:<commit-sha>`), and SHA256 image digest (`build/build-metadata.json`).
 
 ---
