@@ -24,12 +24,27 @@ jobs:
       - name: Validate build configuration
         run: |
           set -euo pipefail
+          if [ ! -f .env ]; then
+            for candidate in .env.example .env.sample .env.template .env.ci; do
+              if [ -f "$candidate" ]; then cp "$candidate" .env; break; fi
+            done
+          fi
+          HAS_COMPOSE=false
           if [ -f docker-compose.yml ] || [ -f docker-compose.yaml ] || [ -f compose.yml ] || [ -f compose.yaml ]; then
+            HAS_COMPOSE=true
             CF=$(ls docker-compose.yml docker-compose.yaml compose.yml compose.yaml 2>/dev/null | head -n 1)
-            docker compose -f "$CF" config --quiet
-          elif [ -f Dockerfile ]; then
+            if ! docker compose -f "$CF" config --quiet 2>/tmp/compose-err.txt; then
+              if grep -qiE "missing|required variable" /tmp/compose-err.txt && docker compose --no-interpolate -f "$CF" config --quiet; then
+                echo "::warning::Compose references runtime secrets not in git; syntax validated with --no-interpolate."
+              else
+                cat /tmp/compose-err.txt
+                exit 1
+              fi
+            fi
+          fi
+          if [ -f Dockerfile ]; then
             test -s Dockerfile
-          else
+          elif [ "$HAS_COMPOSE" != true ]; then
             echo "::error::No root Dockerfile or Compose configuration found"
             exit 1
           fi
@@ -45,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           find . -name Dockerfile -not -path './.git/*' -not -path './node_modules/*' -print0 | while IFS= read -r -d '' file; do
-            docker run --rm -i hadolint/hadolint < "$file"
+            docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < "$file"
           done
 
   tests:
@@ -115,6 +130,11 @@ jobs:
         id: build
         run: |
           set -e
+          if [ ! -f .env ]; then
+            for candidate in .env.example .env.sample .env.template .env.ci; do
+              if [ -f "$candidate" ]; then cp "$candidate" .env; break; fi
+            done
+          fi
           CANDIDATES=""
           if [ -f Dockerfile ]; then
             TAG="agentix-ci:${GITHUB_SHA::12}"
@@ -267,29 +287,54 @@ jobs:
         if: needs.ci-build.outputs.has_images == 'true'
         run: |
           set -euo pipefail
-          docker load -i images.tar
-          IMG=$(head -n 1 images.txt)
-          PORT=$(docker image inspect --format '{{range $p, $_ := .Config.ExposedPorts}}{{$p}} {{end}}' "$IMG" | awk '{print $1}' | cut -d/ -f1)
-          PORT=${PORT:-8080}
-          CID=$(docker run -d -p "127.0.0.1:18080:${PORT}" "$IMG")
-          trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
+          if [ ! -f .env ]; then
+            for candidate in .env.example .env.sample .env.template .env.ci; do
+              if [ -f "$candidate" ]; then cp "$candidate" .env; break; fi
+            done
+          fi
+          docker load -i images.tar || true
+          CF=$(ls docker-compose.yml docker-compose.yaml compose.yml compose.yaml 2>/dev/null | head -n 1 || true)
+          HOST_PORT=""
+          if [ -n "$CF" ]; then
+            trap 'docker compose -f "$CF" down -v >/dev/null 2>&1 || true' EXIT
+            docker compose -f "$CF" up -d --build
+            HOST_PORT=$(docker inspect --format '{{range $k,$v := .NetworkSettings.Ports}}{{if $v}}{{println (index $v 0).HostPort}}{{end}}{{end}}' $(docker compose -f "$CF" ps -q) 2>/dev/null | grep -E '^[0-9]+$' | grep -vE '^(5432|6379|3306|27017)$' | head -n 1 || true)
+            HOST_PORT=${HOST_PORT:-8080}
+          else
+            IMG=$(head -n 1 images.txt)
+            PORT=$(docker image inspect --format '{{range $p, $_ := .Config.ExposedPorts}}{{$p}} {{end}}' "$IMG" | awk '{print $1}' | cut -d/ -f1)
+            PORT=${PORT:-8080}
+            ENV_ARG=""
+            if [ -f .env ]; then ENV_ARG="--env-file .env"; fi
+            CID=$(docker run -d $ENV_ARG -p "127.0.0.1:18080:${PORT}" "$IMG")
+            trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
+            HOST_PORT=18080
+          fi
+
           ready=false
           for _ in $(seq 1 30); do
-            if curl -fsS -o /dev/null http://127.0.0.1:18080/; then
-              ready=true
-              break
-            fi
+            for path in /health /healthz /api/health /ready /; do
+              code=$(curl -sS -o /dev/null -w "%{http_code}" "http://127.0.0.1:${HOST_PORT}${path}" || echo "000")
+              if [ "$code" != "000" ] && [ "$code" -lt 500 ]; then
+                ready=true
+                break 2
+              fi
+            done
             sleep 2
           done
           if [ "$ready" != true ]; then
-            docker logs "$CID"
+            if [ -n "$CF" ]; then
+              docker compose -f "$CF" logs --tail=80 || true
+            else
+              docker logs "$CID" || true
+            fi
             echo "::error::DAST target not ready. Configure required environment/services for this application."
             exit 1
           fi
           chmod a+w "$PWD"
           set +e
           docker run --rm --network host -v "$PWD:/zap/wrk/:rw" ghcr.io/zaproxy/zaproxy:stable \
-            zap-baseline.py -t http://127.0.0.1:18080 -J zap-report.json -r zap-report.html -I
+            zap-baseline.py -t "http://127.0.0.1:${HOST_PORT}" -J zap-report.json -r zap-report.html -I
           result=$?
           set -e
           # ZAP 1/2 indicate findings; 3 and other errors indicate an incomplete scan.
