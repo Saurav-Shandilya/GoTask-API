@@ -333,13 +333,13 @@ Example `/etc/gitlab-runner/config.toml` snippet:
 
 ## 14. Multi-Stage DevSecOps Pipeline
 
-Both [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (GitHub Actions) and [`.gitlab-ci.yml`](.gitlab-ci.yml) (GitLab CI/CD) implement a 9-stage DevSecOps pipeline structure:
+Both [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (GitHub Actions) and [`.gitlab-ci.yml`](.gitlab-ci.yml) (GitLab CI/CD) cover the same 9-stage DevSecOps process. GitHub Actions now runs stages sequentially with stage-specific agents; GitLab remains unchanged:
 
 1. **Validate Project & Config** — Checks required repository files, Git state, `go mod verify`, and `docker compose config -q` (in GitHub Actions).
 2. **Lint & Static Checks** — Runs `gofmt -l cmd internal`, `go vet ./...`, and includes a planned **SonarQube** placeholder step.
-3. **Run Tests** — Runs `go test` for unit tests and integration tests (with a PostgreSQL 16 service container; ready for `*_test.go` and `//go:build integration` suites).
+3. **Run Tests** — Runs unit tests and PostgreSQL integration tests sequentially within one stage agent.
 4. **Build Go Binary** — Compiles an optimized static Linux binary (`CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o bin/gotask-api ./cmd/api`) and uploads the artifact.
-5. **Security Scanning** — Runs three parallel security jobs: **Trivy** (filesystem/dependencies), **Gitleaks** (secrets), and **Semgrep** (SAST), uploading JSON scan reports.
+5. **Security Scanning** — Runs **Trivy** (filesystem/dependencies), **Gitleaks** (secrets), and **Semgrep** (SAST) concurrently inside one stage job; that stage's agent reviews all three JSON reports.
 6. **Package Docker Image** — Builds the multi-stage Docker image locally with **no registry push** (Docker BuildKit on GitHub Actions; unprivileged Kaniko `--no-push` on GitLab CI), scans the packaged image with **Trivy**, and records `build/build-metadata.json`.
 7. **Deploy to Staging** — Starts an ephemeral PostgreSQL + `gotask-api` staging stack and checks `/health` on GitHub Actions; acts as a configurable staging placeholder (`STAGING_URL`) on unprivileged GitLab runners.
 8. **DAST Security Testing (OWASP ZAP)** — Runs `zap-baseline.py` (web) and `zap-api-scan.py` (OpenAPI via `docs/openapi.yaml`) against the staging container on GitHub Actions (or `$STAGING_URL` when set on GitLab) and uploads HTML/JSON vulnerability reports.
@@ -347,7 +347,7 @@ Both [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (GitHub Actions) and
 
 ### How to Run the Pipeline
 
-- **GitHub Actions:** Stages 1–8 run automatically on pushes/PRs to `main`. Use **Actions -> DevSecOps CI/CD Pipeline -> Run workflow** with `deploy_production=true` to test the production placeholder.
+- **GitHub Actions:** Stage agents run in order on pushes/PRs to `main`; a failed stage stops later stages and invokes remediation. Use **Actions -> DevSecOps CI/CD Pipeline -> Run workflow** with `deploy_production=true` to run the production placeholder stage.
 - **GitLab CI/CD:** Stages 1–8 run automatically via **Build -> Pipelines -> New pipeline**. Set `STAGING_URL` in CI/CD variables to point Stage 8 (OWASP ZAP) at a live staging endpoint, and click the manual play button on `deploy_production` (`main`) for Stage 9.
 
 ### Current Tooling Limitations
@@ -356,9 +356,9 @@ Both [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (GitHub Actions) and
 - **SonarQube** (Stage 2) and **Production Deployment** (Stage 9) are placeholders requiring external credentials/infrastructure when enabled.
 - On unprivileged GitLab runners without a Docker daemon, Stage 7 (`deploy_staging`) does not start local containers inside the job, and Stage 8 (`dast_zap`) requires `STAGING_URL` to run live OWASP ZAP scans.
 
-### GitHub Actions Remediation Agent
+### GitHub Actions Stage and Remediation Agents
 
-The GitHub Actions workflow invokes a Pydantic AI remediation agent after each completed CI job. It reviews that job's log and the available Trivy, Gitleaks, Semgrep, or ZAP report, then writes a concise explanation and (when it can identify a specific change) a unified patch to the Actions run summary and a seven-day artifact. The agent job is advisory: its failure does not change the CI result, and the existing workflow remains the authority on whether the commit passes.
+Each GitHub Actions stage calls its own Pydantic AI entrypoint: `validate_agent.py`, `lint_agent.py`, `tests_agent.py`, `build_agent.py`, `security_agent.py`, `package_agent.py`, `staging_agent.py`, `dast_agent.py`, and `production_agent.py`. Each entrypoint runs only its stage's fixed checks/tools and has its own review instructions; shared model/report handling lives in `agent/stage_runtime.py`. The next stage depends on the current stage succeeding. When a stage fails or its reviewer finds an actionable issue, the workflow stops advancing and calls the shared remediation agent in `.github/workflows/remediation.yml`.
 
 To enable it in GitHub:
 
@@ -366,9 +366,9 @@ To enable it in GitHub:
 2. Optionally add the repository Actions variable `PYDANTIC_AI_MODEL` (defaults to `openai/gpt-4.1-mini`; use an OpenRouter model slug such as `anthropic/claude-sonnet-4.6` if preferred).
 3. To let the agent open draft remediation PRs, ask the repository owner to create a fine-grained token restricted to this repository with **Contents: Read and write** and **Pull requests: Read and write**, then save it as the repository Actions secret `AGENT_REMEDIATION_TOKEN`. If that secret is absent, the agent still publishes its report and patch artifact for you to apply manually.
 
-For an internal pull request, a generated patch opens as a **draft remediation pull request** targeting the original PR branch. Review its diff and merge it to apply the fix; that updates the original PR and triggers its normal CI run again. The agent never merges its own patch. Fork pull requests are excluded because their code must not receive the model or write token.
+For an internal pull request, a generated patch opens as a **draft remediation pull request** targeting the original PR branch. Review and merge it to apply the fix; that updates the original PR and starts a new pipeline run from Stage 1. The agent never merges its own patch. Fork pull requests are excluded because their code must not receive the model or write token.
 
-The developer interface is the Actions run summary/artifact plus the draft PR review; no Actions Environment configuration is needed. It does not provide a separate conversational web dashboard. Current Trivy and ZAP commands are configured to report findings without failing their jobs, so the agent can explain those findings but does not turn them into blocking gates.
+The developer interface is the Actions run summary/artifact plus the draft PR review; no Actions Environment configuration is needed. It does not provide a separate conversational web dashboard. Trivy and ZAP still return reports without failing their commands; actionable findings identified by the stage agent stop the chain and invoke remediation.
 
 ---
 
