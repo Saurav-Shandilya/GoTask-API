@@ -331,28 +331,30 @@ Example `/etc/gitlab-runner/config.toml` snippet:
 
 ---
 
-## 14. Multi-Stage CI/CD Pipeline Skeleton
+## 14. Multi-Stage DevSecOps Pipeline
 
-Both [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (GitHub Actions) and [`.gitlab-ci.yml`](.gitlab-ci.yml) (GitLab CI/CD) implement an equivalent 7-stage CI/CD pipeline skeleton:
+Both [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (GitHub Actions) and [`.gitlab-ci.yml`](.gitlab-ci.yml) (GitLab CI/CD) implement a 9-stage DevSecOps pipeline structure:
 
-1. **Validate** — Checks required repository files (`go.mod`, `go.sum`, `cmd/api/main.go`, `Dockerfile`, `docker-compose.yml`, `migrations/001_create_tasks.sql`, `docs/openapi.yaml`, `.env.example`), verifies Go module checksums (`go mod verify`), and validates `docker-compose.yml` syntax in GitHub Actions.
-2. **Lint** — Enforces formatting (`gofmt -l cmd internal`) and runs static checks (`go vet ./...`).
-3. **Test** — Runs `go test -v ./...` (currently no `*_test.go` files exist, so `go test` verifies package compilation and is ready for unit/integration tests).
-4. **Build** — Compiles a static Linux binary (`bin/gotask-api`) and uploads it as a job artifact.
-5. **Security Scan** — Runs two modular jobs: dependency integrity (`go mod verify` + `govulncheck`/`trivy` placeholder) and secret/SAST checks (verifies `.env` is not tracked and scans for hardcoded `postgres://user:pass@` URIs + `gosec`/`gitleaks` placeholder).
-6. **Package** — Builds the multi-stage Docker image locally **without pushing to any registry** (Docker BuildKit in GitHub Actions; unprivileged Kaniko `--no-push --tar-path build/gotask-api.tar` in GitLab CI) and records `build/build-metadata.json`.
-7. **Deploy** — Disabled/manual placeholder only (`when: manual` in GitLab CI; `workflow_dispatch` with `deploy_enabled=true` in GitHub Actions) configured via environment variables (`DEPLOY_ENV`, `DEPLOY_TARGET`), performing no real cloud or infrastructure operations.
+1. **Validate Project & Config** — Checks required repository files, Git state, `go mod verify`, and `docker compose config -q` (in GitHub Actions).
+2. **Lint & Static Checks** — Runs `gofmt -l cmd internal`, `go vet ./...`, and includes a planned **SonarQube** placeholder step.
+3. **Run Tests** — Runs `go test` for unit tests and integration tests (with a PostgreSQL 16 service container; ready for `*_test.go` and `//go:build integration` suites).
+4. **Build Go Binary** — Compiles an optimized static Linux binary (`CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o bin/gotask-api ./cmd/api`) and uploads the artifact.
+5. **Security Scanning** — Runs three parallel security jobs: **Trivy** (filesystem/dependencies), **Gitleaks** (secrets), and **Semgrep** (SAST), uploading JSON scan reports.
+6. **Package Docker Image** — Builds the multi-stage Docker image locally with **no registry push** (Docker BuildKit on GitHub Actions; unprivileged Kaniko `--no-push` on GitLab CI), scans the packaged image with **Trivy**, and records `build/build-metadata.json`.
+7. **Deploy to Staging** — Starts an ephemeral PostgreSQL + `gotask-api` staging stack and checks `/health` on GitHub Actions; acts as a configurable staging placeholder (`STAGING_URL`) on unprivileged GitLab runners.
+8. **DAST Security Testing (OWASP ZAP)** — Runs `zap-baseline.py` (web) and `zap-api-scan.py` (OpenAPI via `docs/openapi.yaml`) against the staging container on GitHub Actions (or `$STAGING_URL` when set on GitLab) and uploads HTML/JSON vulnerability reports.
+9. **Final Deployment (Production Placeholder)** — Disabled/manual by default (`workflow_dispatch` with `deploy_production=true` on GitHub; `when: manual` + `allow_failure: true` on `main` in GitLab) with zero real cloud deployments.
 
 ### How to Run the Pipeline
 
-- **GitHub Actions:** Automatically runs stages 1–6 on pushes or pull requests to `main`. Use **Actions -> CI/CD Pipeline -> Run workflow** to trigger manually (toggle `deploy_enabled` to `true` to exercise the deployment placeholder).
-- **GitLab CI/CD:** Automatically runs stages 1–6 on branch pushes or via **Build -> Pipelines -> New pipeline**. Click the manual play button on `deploy_staging` or `deploy_production` (on `main`) to run the deployment placeholder.
+- **GitHub Actions:** Stages 1–8 run automatically on pushes/PRs to `main`. Use **Actions -> DevSecOps CI/CD Pipeline -> Run workflow** with `deploy_production=true` to test the production placeholder.
+- **GitLab CI/CD:** Stages 1–8 run automatically via **Build -> Pipelines -> New pipeline**. Set `STAGING_URL` in CI/CD variables to point Stage 8 (OWASP ZAP) at a live staging endpoint, and click the manual play button on `deploy_production` (`main`) for Stage 9.
 
 ### Current Tooling Limitations
 
-- No `*_test.go` test files exist yet in the repository; `go test -v ./...` currently acts as a compilation check until tests are added.
-- External scanners (`golangci-lint`, `govulncheck`, `gosec`, `gitleaks`, `trivy`) are represented as documented skeleton placeholders rather than auto-installed dependencies.
-- `docker compose config -q` runs in GitHub Actions (`ubuntu-latest`) but is omitted in GitLab's `golang:1.23-alpine` validation job because the Docker Compose CLI is not included in that base image.
+- No `*_test.go` test files exist yet in the repository; `go test` currently validates package compilation until unit/integration tests are added.
+- **SonarQube** (Stage 2) and **Production Deployment** (Stage 9) are placeholders requiring external credentials/infrastructure when enabled.
+- On unprivileged GitLab runners without a Docker daemon, Stage 7 (`deploy_staging`) does not start local containers inside the job, and Stage 8 (`dast_zap`) requires `STAGING_URL` to run live OWASP ZAP scans.
 
 ---
 

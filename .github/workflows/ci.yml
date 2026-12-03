@@ -1,4 +1,4 @@
-name: CI/CD Pipeline
+name: DevSecOps CI/CD Pipeline
 
 on:
   push:
@@ -9,19 +9,11 @@ on:
       - main
   workflow_dispatch:
     inputs:
-      deploy_enabled:
-        description: "Enable manual deployment placeholder"
+      deploy_production:
+        description: "Enable manual production deployment placeholder"
         required: false
         type: boolean
         default: false
-      deploy_env:
-        description: "Target deployment environment placeholder"
-        required: false
-        type: choice
-        default: staging
-        options:
-          - staging
-          - production
 
 permissions:
   contents: read
@@ -32,20 +24,22 @@ env:
 
 jobs:
   # ============================================================================
-  # STAGE 1: VALIDATE
-  # Validates repository layout, Go module checksums, and Docker Compose syntax.
+  # STAGE 1: VALIDATE PROJECT & CONFIG
+  # GitHub Actions checkout, Git metadata verification, and Go module checks.
   # ============================================================================
   validate:
-    name: Validate Project & Config
+    name: 1. Validate Project & Config
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (Git)
         uses: actions/checkout@v4
 
-      - name: Check required project files
+      - name: Verify repository structure & Git state
         run: |
           set -euo pipefail
+          echo "Commit=${{ github.sha }} Ref=${{ github.ref_name }}"
+          git status --short
           required_files=(
             "go.mod"
             "go.sum"
@@ -59,7 +53,6 @@ jobs:
           for file in "${required_files[@]}"; do
             test -f "$file" || { echo "Missing required file: $file" >&2; exit 1; }
           done
-          echo "All required project files exist."
 
       - name: Set up Go with module cache
         uses: actions/setup-go@v5
@@ -67,7 +60,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Verify Go modules
+      - name: Go module verification
         run: |
           go version
           go mod download
@@ -79,11 +72,11 @@ jobs:
         run: docker compose config -q
 
   # ============================================================================
-  # STAGE 2: LINT
-  # Runs formatting checks (gofmt) and static code analysis (go vet).
+  # STAGE 2: LINT & STATIC CHECKS
+  # Runs gofmt, go vet, and a planned SonarQube placeholder step.
   # ============================================================================
   lint:
-    name: Lint & Static Checks
+    name: 2. Lint & Static Checks
     runs-on: ubuntu-latest
     needs: validate
 
@@ -97,7 +90,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Check Go formatting (gofmt)
+      - name: Check formatting (gofmt)
         run: |
           unformatted="$(gofmt -l cmd internal)"
           if [ -n "$unformatted" ]; then
@@ -105,20 +98,22 @@ jobs:
             echo "$unformatted" >&2
             exit 1
           fi
-          echo "gofmt check passed."
+          echo "gofmt passed."
 
-      - name: Run go vet
+      - name: Run static analysis (go vet)
         run: go vet ./...
 
-      # Optional extension: add golangci-lint here when adopting stricter lint rules.
+      - name: SonarQube analysis (planned)
+        run: |
+          echo "[PLANNED] SonarQube static quality & coverage scan placeholder."
+          echo "Configure SONAR_HOST_URL and SONAR_TOKEN secrets when onboarding SonarQube."
 
   # ============================================================================
-  # STAGE 3: TEST
-  # Executes unit/integration tests. Currently no *_test.go files exist;
-  # go test ./... verifies package compilation and is ready for future tests.
+  # STAGE 3: RUN TESTS
+  # Executes Go unit tests and integration tests against PostgreSQL.
   # ============================================================================
-  test:
-    name: Run Tests
+  test-unit:
+    name: 3a. Unit Tests (Go Test)
     runs-on: ubuntu-latest
     needs: lint
 
@@ -132,19 +127,30 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Run Go test suite
+      - name: Run Go unit tests
         run: |
-          echo "Running Go tests (note: no *_test.go files currently present)..."
-          go test -v ./...
+          echo "Running unit tests (note: no *_test.go files currently exist in repo)..."
+          go test -v -race ./...
 
-  # ============================================================================
-  # STAGE 4: BUILD
-  # Compiles the standalone Linux binary and stores it as a job artifact.
-  # ============================================================================
-  build:
-    name: Build Go Binary
+  test-integration:
+    name: 3b. Integration Tests
     runs-on: ubuntu-latest
-    needs: test
+    needs: lint
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: gotask
+          POSTGRES_PASSWORD: ci_integration_only
+          POSTGRES_DB: gotask_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U gotask -d gotask_db"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
 
     steps:
       - name: Checkout repository
@@ -156,13 +162,46 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Compile GoTask API binary
+      - name: Run integration tests
+        env:
+          DB_HOST: localhost
+          DB_PORT: "5432"
+          DB_USER: gotask
+          DB_PASSWORD: ci_integration_only
+          DB_NAME: gotask_db
+          DB_SSLMODE: disable
+        run: |
+          echo "Running integration tests (tagged 'integration', ready for future integration suite)..."
+          go test -v -tags=integration ./...
+
+  # ============================================================================
+  # STAGE 4: BUILD GO BINARY
+  # Compiles an optimized static Linux binary and uploads the build artifact.
+  # ============================================================================
+  build:
+    name: 4. Build Go Binary
+    runs-on: ubuntu-latest
+    needs:
+      - test-unit
+      - test-integration
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go with module cache
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Compile and optimize Go binary
         run: |
           mkdir -p bin
           CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o bin/gotask-api ./cmd/api
           ls -lh bin/gotask-api
 
-      - name: Upload compiled binary artifact
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: gotask-api-binary-${{ github.sha }}
@@ -170,11 +209,11 @@ jobs:
           path: bin/gotask-api
 
   # ============================================================================
-  # STAGE 5: SECURITY SCAN
-  # Modular skeleton for dependency verification, secret checks, and SAST hooks.
+  # STAGE 5: SECURITY SCANNING
+  # Runs Trivy (FS/deps), Gitleaks (secrets), and Semgrep (SAST) in parallel.
   # ============================================================================
-  security-dependencies:
-    name: Security Scan - Dependencies
+  security-trivy:
+    name: 5a. Security Scan - Trivy (Dependencies & Config)
     runs-on: ubuntu-latest
     needs: build
 
@@ -182,22 +221,58 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Go with module cache
-        uses: actions/setup-go@v5
+      - name: Run Trivy filesystem & dependency scan
+        run: |
+          mkdir -p reports
+          docker run --rm \
+            -v "${PWD}:/src" \
+            -w /src \
+            ghcr.io/aquasecurity/trivy:latest \
+            fs --scanners vuln,misconfig --severity HIGH,CRITICAL --exit-code 0 \
+            --format json --output /src/reports/trivy-fs.json /src
+          ls -lh reports/trivy-fs.json
+
+      - name: Upload Trivy FS report
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          go-version-file: go.mod
-          cache: true
+          name: security-trivy-fs-${{ github.sha }}
+          retention-days: 7
+          path: reports/trivy-fs.json
 
-      - name: Verify dependency checksums
-        run: go mod verify
+  security-gitleaks:
+    name: 5b. Security Scan - Gitleaks (Secrets)
+    runs-on: ubuntu-latest
+    needs: build
 
-      - name: Vulnerability scan placeholder
+    steps:
+      - name: Checkout repository (full history for secrets scan)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks secrets scan
         run: |
-          echo "[SKELETON] Dependency vulnerability scan placeholder (e.g., govulncheck ./...)."
-          echo "[INFO] External scanners are not installed by default to avoid extra dependencies."
+          mkdir -p reports
+          docker run --rm \
+            -e GIT_CONFIG_COUNT=1 \
+            -e GIT_CONFIG_KEY_0=safe.directory \
+            -e GIT_CONFIG_VALUE_0=/repo \
+            -v "${PWD}:/repo" \
+            ghcr.io/zricethezav/gitleaks:latest \
+            detect --source /repo --redact --report-format json --report-path /repo/reports/gitleaks.json
+          ls -lh reports/gitleaks.json
 
-  security-secrets-sast:
-    name: Security Scan - Secrets & SAST
+      - name: Upload Gitleaks report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-gitleaks-${{ github.sha }}
+          retention-days: 7
+          path: reports/gitleaks.json
+
+  security-semgrep:
+    name: 5c. Security Scan - Semgrep (SAST)
     runs-on: ubuntu-latest
     needs: build
 
@@ -205,32 +280,36 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check for tracked .env files or obvious DSN literals
+      - name: Run Semgrep SAST scan
         run: |
-          if git ls-files --error-unmatch .env >/dev/null 2>&1; then
-            echo "ERROR: .env file must not be tracked in git" >&2
-            exit 1
-          fi
-          if grep -rnE "postgres://[^[:space:]]+:[^[:space:]]+@" cmd internal; then
-            echo "ERROR: Potential hardcoded database URI found" >&2
-            exit 1
-          fi
-          echo "Basic secret pattern check passed."
+          mkdir -p reports
+          docker run --rm \
+            -v "${PWD}:/src" \
+            -w /src \
+            semgrep/semgrep:latest \
+            semgrep scan --config p/golang --metrics=off --json --output /src/reports/semgrep.json .
+          ls -lh reports/semgrep.json
 
-      - name: SAST & secret scanner placeholder
-        run: |
-          echo "[SKELETON] Static security & secret scan placeholder (e.g., gosec, gitleaks)."
+      - name: Upload Semgrep report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-semgrep-${{ github.sha }}
+          retention-days: 7
+          path: reports/semgrep.json
 
   # ============================================================================
-  # STAGE 6: PACKAGE
-  # Builds the multi-stage Docker image locally with BuildKit (no registry push).
+  # STAGE 6: PACKAGE DOCKER IMAGE
+  # Builds the multi-stage Docker image with BuildKit, tags by commit SHA,
+  # scans the packaged image with Trivy, and exports tarball + metadata.
   # ============================================================================
   package:
-    name: Package Docker Image
+    name: 6. Package Docker Image
     runs-on: ubuntu-latest
     needs:
-      - security-dependencies
-      - security-secrets-sast
+      - security-trivy
+      - security-gitleaks
+      - security-semgrep
 
     steps:
       - name: Checkout repository
@@ -241,9 +320,18 @@ jobs:
           DOCKER_BUILDKIT: "1"
         run: |
           set -euo pipefail
-          mkdir -p build
+          mkdir -p build reports
           IMAGE_TAG="${IMAGE_NAME}:${{ github.sha }}"
           docker build --progress=plain --iidfile build/image.iid -t "${IMAGE_TAG}" . 2>&1 | tee build/build.log
+          docker save "${IMAGE_TAG}" -o build/gotask-api.tar
+
+      - name: Scan packaged Docker image with Trivy
+        run: |
+          docker run --rm \
+            -v "${PWD}:/src" \
+            ghcr.io/aquasecurity/trivy:latest \
+            image --input /src/build/gotask-api.tar --severity HIGH,CRITICAL --exit-code 0 \
+            --format json --output /src/reports/trivy-image.json
 
       - name: Record image digest and build metadata
         run: |
@@ -270,44 +358,221 @@ jobs:
 
           cat build/build-metadata.json
 
-      - name: Upload package metadata and logs
+      - name: Upload Docker package and Trivy image report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: gotask-api-package-${{ github.sha }}
           retention-days: 7
           path: |
+            build/gotask-api.tar
             build/build-metadata.json
             build/image.iid
             build/build.log
+            reports/trivy-image.json
 
   # ============================================================================
-  # STAGE 7: DEPLOY (DISABLED / MANUAL PLACEHOLDER)
-  # Disabled on push/PR; runs only via manual workflow_dispatch with
-  # deploy_enabled=true. Performs no real cloud or infrastructure operations.
+  # STAGE 7: DEPLOY TO STAGING
+  # Loads the packaged Docker image, starts PostgreSQL + GoTask API in an
+  # ephemeral staging environment, and verifies application startup.
   # ============================================================================
-  deploy:
-    name: Deploy Placeholder (Manual Only)
+  deploy-staging:
+    name: 7. Deploy to Staging
     runs-on: ubuntu-latest
     needs: package
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy_enabled == true }}
-    env:
-      DEPLOY_ENV: ${{ inputs.deploy_env || 'staging' }}
-      DEPLOY_TARGET: "placeholder-cluster"
-      DEPLOY_IMAGE_TAG: "gotask-api:${{ github.sha }}"
 
     steps:
-      - name: Download package metadata
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download packaged Docker image
         uses: actions/download-artifact@v4
         with:
           name: gotask-api-package-${{ github.sha }}
-          path: build-artifacts
+          path: pkg
 
-      - name: Deployment placeholder
+      - name: Deploy Docker image & start staging application
         run: |
-          echo "[PLACEHOLDER] Deployment is disabled for real infrastructure."
-          echo "Configured DEPLOY_ENV=${DEPLOY_ENV}"
-          echo "Configured DEPLOY_TARGET=${DEPLOY_TARGET}"
-          echo "Configured DEPLOY_IMAGE_TAG=${DEPLOY_IMAGE_TAG}"
-          cat build-artifacts/build-metadata.json
+          set -euo pipefail
+          IMAGE_TAG="${IMAGE_NAME}:${{ github.sha }}"
+          docker load -i pkg/build/gotask-api.tar
+          docker network create staging-net
 
+          docker run -d --name staging-postgres --network staging-net \
+            -e POSTGRES_USER=gotask \
+            -e POSTGRES_PASSWORD=ci_staging_only \
+            -e POSTGRES_DB=gotask_db \
+            -v "${PWD}/migrations:/docker-entrypoint-initdb.d:ro" \
+            postgres:16-alpine
+
+          for i in $(seq 1 20); do
+            if docker exec staging-postgres pg_isready -U gotask -d gotask_db >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
+
+          docker run -d --name staging-api --network staging-net -p 8080:8080 \
+            -e APP_NAME=gotask-api \
+            -e APP_PORT=8080 \
+            -e APP_ENV=staging \
+            -e APP_VERSION=1.0.0 \
+            -e DB_HOST=staging-postgres \
+            -e DB_PORT=5432 \
+            -e DB_USER=gotask \
+            -e DB_PASSWORD=ci_staging_only \
+            -e DB_NAME=gotask_db \
+            -e DB_SSLMODE=disable \
+            "${IMAGE_TAG}"
+
+          for i in $(seq 1 15); do
+            if curl -sf http://localhost:8080/health; then
+              echo ""
+              echo "Staging application started and passed /health check."
+              exit 0
+            fi
+            sleep 2
+          done
+
+          docker logs staging-api
+          exit 1
+
+      - name: Cleanup ephemeral staging containers
+        if: always()
+        run: |
+          docker rm -f staging-api staging-postgres >/dev/null 2>&1 || true
+          docker network rm staging-net >/dev/null 2>&1 || true
+
+  # ============================================================================
+  # STAGE 8: DAST SECURITY TESTING (OWASP ZAP)
+  # Starts the packaged application on a Docker network and executes OWASP ZAP
+  # baseline (web) + OpenAPI security scans, uploading vulnerability reports.
+  # ============================================================================
+  dast-zap:
+    name: 8. DAST Security Testing (OWASP ZAP)
+    runs-on: ubuntu-latest
+    needs: deploy-staging
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download packaged Docker image
+        uses: actions/download-artifact@v4
+        with:
+          name: gotask-api-package-${{ github.sha }}
+          path: pkg
+
+      - name: Start application for DAST scan
+        run: |
+          set -euo pipefail
+          IMAGE_TAG="${IMAGE_NAME}:${{ github.sha }}"
+          docker load -i pkg/build/gotask-api.tar
+          docker network create dast-net
+
+          docker run -d --name dast-postgres --network dast-net \
+            -e POSTGRES_USER=gotask \
+            -e POSTGRES_PASSWORD=ci_dast_only \
+            -e POSTGRES_DB=gotask_db \
+            -v "${PWD}/migrations:/docker-entrypoint-initdb.d:ro" \
+            postgres:16-alpine
+
+          for i in $(seq 1 20); do
+            if docker exec dast-postgres pg_isready -U gotask -d gotask_db >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
+
+          docker run -d --name dast-api --network dast-net -p 8080:8080 \
+            -e APP_NAME=gotask-api \
+            -e APP_PORT=8080 \
+            -e APP_ENV=dast \
+            -e APP_VERSION=1.0.0 \
+            -e DB_HOST=dast-postgres \
+            -e DB_PORT=5432 \
+            -e DB_USER=gotask \
+            -e DB_PASSWORD=ci_dast_only \
+            -e DB_NAME=gotask_db \
+            -e DB_SSLMODE=disable \
+            "${IMAGE_TAG}"
+
+          for i in $(seq 1 15); do
+            if curl -sf http://localhost:8080/health >/dev/null; then
+              echo "DAST target is ready."
+              exit 0
+            fi
+            sleep 2
+          done
+
+          docker logs dast-api
+          exit 1
+
+      - name: Run OWASP ZAP Web & API Security Scans
+        run: |
+          set -euo pipefail
+          mkdir -p zap-wrk
+          cp docs/openapi.yaml zap-wrk/openapi.yaml
+          chmod -R 777 zap-wrk
+
+          echo "=== OWASP ZAP Web Baseline Scan ==="
+          docker run --rm --network dast-net \
+            -v "${PWD}/zap-wrk:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py -t http://dast-api:8080/health \
+            -r zap-web-report.html -J zap-web-report.json -I
+
+          echo "=== OWASP ZAP OpenAPI Security Scan ==="
+          docker run --rm --network dast-net \
+            -v "${PWD}/zap-wrk:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-api-scan.py -t /zap/wrk/openapi.yaml -f openapi -O http://dast-api:8080 \
+            -r zap-api-report.html -J zap-api-report.json -I
+
+      - name: Upload OWASP ZAP vulnerability reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dast-zap-reports-${{ github.sha }}
+          retention-days: 7
+          path: |
+            zap-wrk/zap-web-report.html
+            zap-wrk/zap-web-report.json
+            zap-wrk/zap-api-report.html
+            zap-wrk/zap-api-report.json
+
+      - name: Cleanup DAST containers
+        if: always()
+        run: |
+          docker rm -f dast-api dast-postgres >/dev/null 2>&1 || true
+          docker network rm dast-net >/dev/null 2>&1 || true
+
+  # ============================================================================
+  # STAGE 9: FINAL DEPLOYMENT (PRODUCTION PLACEHOLDER)
+  # Disabled by default; triggered only via workflow_dispatch with
+  # deploy_production=true. Performs no real cloud infrastructure operations.
+  # ============================================================================
+  deploy-production:
+    name: 9. Final Deployment - Production (Placeholder)
+    runs-on: ubuntu-latest
+    needs: dast-zap
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy_production == true }}
+    env:
+      DEPLOY_ENV: production
+      DEPLOY_TARGET: placeholder-production-cluster
+      DEPLOY_IMAGE_TAG: "gotask-api:${{ github.sha }}"
+
+    steps:
+      - name: Download packaged build metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: gotask-api-package-${{ github.sha }}
+          path: pkg
+
+      - name: Production deployment placeholder
+        run: |
+          echo "[PLACEHOLDER] Production deployment is disabled for real infrastructure."
+          echo "DEPLOY_ENV=${DEPLOY_ENV}"
+          echo "DEPLOY_TARGET=${DEPLOY_TARGET}"
+          echo "DEPLOY_IMAGE_TAG=${DEPLOY_IMAGE_TAG}"
+          cat pkg/build/build-metadata.json

@@ -5,7 +5,9 @@ stages:
   - build
   - security_scan
   - package
-  - deploy
+  - deploy_staging
+  - dast
+  - deploy_production
 
 variables:
   APP_NAME: "gotask-api"
@@ -13,7 +15,7 @@ variables:
   GOPATH: "$CI_PROJECT_DIR/.go"
   DEPLOY_TARGET: "placeholder-cluster"
 
-# Cache Go modules inside the project workspace across pipeline jobs
+# Cache Go modules inside the workspace across pipeline jobs
 .go_cache: &go_cache
   key: "go-mod-${CI_COMMIT_REF_SLUG}"
   paths:
@@ -21,10 +23,8 @@ variables:
   policy: pull
 
 # ==============================================================================
-# STAGE 1: VALIDATE
-# Validates required repository files and verifies Go module checksums.
-# Note: docker-compose.yml syntax validation requires Docker Compose CLI, which
-# is not present in golang:1.23-alpine (validated in GitHub Actions instead).
+# STAGE 1: VALIDATE PROJECT & CONFIG
+# Verifies repository files, Git commit metadata, and Go module checksums.
 # ==============================================================================
 validate_project:
   stage: validate
@@ -34,7 +34,8 @@ validate_project:
     policy: pull-push
   script:
     - set -eu
-    - 'echo "=== Stage 1: Validate project structure and dependencies ==="'
+    - 'echo "=== Stage 1: Validate Project & Config ==="'
+    - echo "Repository=${CI_PROJECT_PATH} Branch=${CI_COMMIT_REF_NAME} Commit=${CI_COMMIT_SHA}"
     - |
       for file in \
         go.mod \
@@ -53,8 +54,8 @@ validate_project:
     - go mod verify
 
 # ==============================================================================
-# STAGE 2: LINT
-# Runs Go formatting checks (gofmt) and static analysis (go vet).
+# STAGE 2: LINT & STATIC CHECKS
+# Runs gofmt, go vet, and a planned SonarQube placeholder job.
 # ==============================================================================
 lint_go:
   stage: lint
@@ -65,7 +66,7 @@ lint_go:
     <<: *go_cache
   script:
     - set -eu
-    - 'echo "=== Stage 2: Lint and static code checks ==="'
+    - 'echo "=== Stage 2a: Lint & Static Checks (gofmt + go vet) ==="'
     - |
       unformatted="$(gofmt -l cmd internal)"
       if [ -n "$unformatted" ]; then
@@ -74,14 +75,22 @@ lint_go:
         exit 1
       fi
     - go vet ./...
-    # Optional extension: add golangci-lint here when adopting stricter lint rules.
+
+lint_sonarqube:
+  stage: lint
+  image: alpine:3.20
+  needs:
+    - validate_project
+  allow_failure: true
+  script:
+    - 'echo "=== Stage 2b: SonarQube Analysis (Planned) ==="'
+    - 'echo "[PLANNED] SonarQube scanner placeholder; configure SONAR_HOST_URL and SONAR_TOKEN when ready."'
 
 # ==============================================================================
-# STAGE 3: TEST
-# Runs existing unit/integration tests. Currently no *_test.go files exist;
-# go test ./... verifies package compilation and is ready for future tests.
+# STAGE 3: RUN TESTS
+# Runs unit tests and integration tests (against PostgreSQL service).
 # ==============================================================================
-test_go:
+test_unit:
   stage: test
   image: golang:1.23-alpine
   needs:
@@ -90,24 +99,51 @@ test_go:
     <<: *go_cache
   script:
     - set -eu
-    - 'echo "=== Stage 3: Execute Go test suite ==="'
-    - 'echo "Running go test (note: no *_test.go files currently present)..."'
+    - 'echo "=== Stage 3a: Unit Tests (Go Test) ==="'
+    - 'echo "Running unit tests (note: no *_test.go files currently present)..."'
     - go test -v ./...
 
+test_integration:
+  stage: test
+  image: golang:1.23-alpine
+  needs:
+    - lint_go
+  services:
+    - name: postgres:16-alpine
+      alias: postgres
+  variables:
+    POSTGRES_USER: gotask
+    POSTGRES_PASSWORD: ci_integration_only
+    POSTGRES_DB: gotask_db
+    DB_HOST: postgres
+    DB_PORT: "5432"
+    DB_USER: gotask
+    DB_PASSWORD: ci_integration_only
+    DB_NAME: gotask_db
+    DB_SSLMODE: disable
+  cache:
+    <<: *go_cache
+  script:
+    - set -eu
+    - 'echo "=== Stage 3b: Integration Tests ==="'
+    - 'echo "Running integration tests (tagged integration, ready for future integration suite)..."'
+    - go test -v -tags=integration ./...
+
 # ==============================================================================
-# STAGE 4: BUILD
-# Compiles the standalone Linux binary and stores it as a job artifact.
+# STAGE 4: BUILD GO BINARY
+# Compiles an optimized static Linux binary and stores it as a job artifact.
 # ==============================================================================
 build_binary:
   stage: build
   image: golang:1.23-alpine
   needs:
-    - test_go
+    - test_unit
+    - test_integration
   cache:
     <<: *go_cache
   script:
     - set -eu
-    - 'echo "=== Stage 4: Compile GoTask API binary ==="'
+    - 'echo "=== Stage 4: Build Go Binary ==="'
     - mkdir -p bin
     - CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o bin/gotask-api ./cmd/api
     - ls -lh bin/gotask-api
@@ -119,56 +155,92 @@ build_binary:
       - bin/gotask-api
 
 # ==============================================================================
-# STAGE 5: SECURITY SCAN
-# Modular skeleton for dependency integrity, secret checks, and SAST hooks.
+# STAGE 5: SECURITY SCANNING
+# Runs Trivy (FS/deps), Gitleaks (secrets), and Semgrep (SAST) in parallel.
 # ==============================================================================
-security_dependencies:
+security_trivy:
   stage: security_scan
-  image: golang:1.23-alpine
   needs:
     - build_binary
-  cache:
-    <<: *go_cache
+  image:
+    name: ghcr.io/aquasecurity/trivy:latest
+    entrypoint: [""]
   script:
     - set -eu
-    - 'echo "=== Stage 5a: Dependency integrity & vulnerability scan skeleton ==="'
-    - go mod verify
-    - 'echo "[SKELETON] Vulnerability scanner placeholder (e.g., govulncheck ./... or trivy fs)."'
+    - 'echo "=== Stage 5a: Trivy Filesystem & Dependency Scan ==="'
+    - mkdir -p reports
+    - trivy fs --scanners vuln,misconfig --severity HIGH,CRITICAL --exit-code 0 --format json --output reports/trivy-fs.json .
+    - ls -lh reports/trivy-fs.json
+  artifacts:
+    name: "security-trivy-fs-${CI_COMMIT_SHA}"
+    when: always
+    expire_in: 7 days
+    paths:
+      - reports/trivy-fs.json
 
-security_secrets_sast:
+security_gitleaks:
   stage: security_scan
-  image: alpine:3.20
   needs:
     - build_binary
+  image:
+    name: ghcr.io/zricethezav/gitleaks:latest
+    entrypoint: [""]
+  variables:
+    GIT_DEPTH: "0"
+    GIT_CONFIG_COUNT: "1"
+    GIT_CONFIG_KEY_0: "safe.directory"
+    GIT_CONFIG_VALUE_0: "$CI_PROJECT_DIR"
   script:
     - set -eu
-    - 'echo "=== Stage 5b: Secret & static security scan skeleton ==="'
-    - |
-      if [ -f .env ]; then
-        echo "WARNING: .env detected in workspace; verify it is not committed to git." >&2
-      fi
-      if grep -rnE "postgres://[^[:space:]]+:[^[:space:]]+@" cmd internal; then
-        echo "ERROR: Potential hardcoded database URI found" >&2
-        exit 1
-      fi
-    - 'echo "[SKELETON] SAST & secret scanner placeholder (e.g., gosec, gitleaks)."'
+    - 'echo "=== Stage 5b: Gitleaks Secrets Scan ==="'
+    - mkdir -p reports
+    - gitleaks detect --source . --redact --report-format json --report-path reports/gitleaks.json
+    - ls -lh reports/gitleaks.json
+  artifacts:
+    name: "security-gitleaks-${CI_COMMIT_SHA}"
+    when: always
+    expire_in: 7 days
+    paths:
+      - reports/gitleaks.json
+
+security_semgrep:
+  stage: security_scan
+  needs:
+    - build_binary
+  image:
+    name: semgrep/semgrep:latest
+    entrypoint: [""]
+  script:
+    - set -eu
+    - 'echo "=== Stage 5c: Semgrep SAST Scan ==="'
+    - mkdir -p reports
+    - semgrep scan --config p/golang --metrics=off --json --output reports/semgrep.json .
+    - ls -lh reports/semgrep.json
+  artifacts:
+    name: "security-semgrep-${CI_COMMIT_SHA}"
+    when: always
+    expire_in: 7 days
+    paths:
+      - reports/semgrep.json
 
 # ==============================================================================
-# STAGE 6: PACKAGE
+# STAGE 6: PACKAGE DOCKER IMAGE
 # Packages the multi-stage Docker image locally (no registry push) using
-# unprivileged Kaniko so runners do not require privileged DinD or host sockets.
+# unprivileged Kaniko (works without privileged DinD or host Docker socket)
+# and scans the resulting tarball with Trivy.
 # ==============================================================================
 package_docker:
   stage: package
   needs:
-    - security_dependencies
-    - security_secrets_sast
+    - security_trivy
+    - security_gitleaks
+    - security_semgrep
   image:
     name: gcr.io/kaniko-project/executor:v1.23.2-debug
     entrypoint: [""]
   script:
     - set -eu
-    - 'echo "=== Stage 6: Package Docker image (local tarball, no push) ==="'
+    - 'echo "=== Stage 6a: Package Docker Image (Unprivileged Kaniko) ==="'
     - mkdir -p build
     - IMAGE_TAG="${IMAGE_NAME}:${CI_COMMIT_SHA}"
     - |
@@ -206,35 +278,94 @@ package_docker:
       - build/gotask-api.tar
       - build/build-metadata.json
 
+package_trivy_image:
+  stage: package
+  needs:
+    - job: package_docker
+      artifacts: true
+  image:
+    name: ghcr.io/aquasecurity/trivy:latest
+    entrypoint: [""]
+  script:
+    - set -eu
+    - 'echo "=== Stage 6b: Trivy Image Scan ==="'
+    - mkdir -p reports
+    - trivy image --input build/gotask-api.tar --severity HIGH,CRITICAL --exit-code 0 --format json --output reports/trivy-image.json
+    - ls -lh reports/trivy-image.json
+  artifacts:
+    name: "security-trivy-image-${CI_COMMIT_SHA}"
+    when: always
+    expire_in: 7 days
+    paths:
+      - reports/trivy-image.json
+
 # ==============================================================================
-# STAGE 7: DEPLOY (DISABLED / MANUAL PLACEHOLDER)
-# Manual by default; performs no real infrastructure or cloud deployments.
+# STAGE 7: DEPLOY TO STAGING
+# Staging deployment placeholder. On unprivileged GitLab runners without a
+# Docker daemon, starting local containers inside the job is unavailable;
+# configure STAGING_URL and deployment credentials when targeting a real host.
 # ==============================================================================
 deploy_staging:
-  stage: deploy
+  stage: deploy_staging
   image: alpine:3.20
   needs:
     - job: package_docker
       artifacts: true
+    - job: package_trivy_image
   environment:
     name: staging
   variables:
     DEPLOY_ENV: "staging"
-  rules:
-    - if: '$CI_COMMIT_BRANCH == "main"'
-      when: manual
-      allow_failure: true
   script:
     - set -eu
-    - 'echo "=== Stage 7: Deploy to Staging (Manual Placeholder) ==="'
-    - echo "Configured DEPLOY_ENV=${DEPLOY_ENV} DEPLOY_TARGET=${DEPLOY_TARGET}"
-    - echo "Candidate image ${IMAGE_NAME}:${CI_COMMIT_SHA} (no real deployment executed)."
+    - 'echo "=== Stage 7: Deploy to Staging (Placeholder) ==="'
+    - echo "DEPLOY_ENV=${DEPLOY_ENV} DEPLOY_TARGET=${DEPLOY_TARGET}"
+    - echo "Candidate image ${IMAGE_NAME}:${CI_COMMIT_SHA} packaged at build/gotask-api.tar"
     - cat build/build-metadata.json
+    - 'echo "[INFO] Set STAGING_URL to point Stage 8 (DAST) at a live staging instance."'
 
+# ==============================================================================
+# STAGE 8: DAST SECURITY TESTING (OWASP ZAP)
+# Executes OWASP ZAP web & API scans when STAGING_URL is configured; otherwise
+# generates a placeholder report documenting that STAGING_URL is not set.
+# ==============================================================================
+dast_zap:
+  stage: dast
+  needs:
+    - deploy_staging
+  image:
+    name: ghcr.io/zaproxy/zaproxy:stable
+    entrypoint: [""]
+  script:
+    - set -eu
+    - 'echo "=== Stage 8: DAST Security Testing (OWASP ZAP) ==="'
+    - mkdir -p zap-wrk
+    - cp docs/openapi.yaml zap-wrk/openapi.yaml
+    - |
+      if [ -n "${STAGING_URL:-}" ]; then
+        zap-baseline.py -t "${STAGING_URL}/health" -r /zap/wrk/zap-web-report.html -J /zap/wrk/zap-web-report.json -I || true
+        zap-api-scan.py -t /zap/wrk/openapi.yaml -f openapi -O "${STAGING_URL}" -r /zap/wrk/zap-api-report.html -J /zap/wrk/zap-api-report.json -I || true
+      else
+        echo "[PLACEHOLDER] STAGING_URL is not configured; skipping live OWASP ZAP target scan."
+        echo '{"status":"skipped","reason":"STAGING_URL not configured"}' > zap-wrk/zap-dast-placeholder.json
+      fi
+    - ls -lh zap-wrk/
+  artifacts:
+    name: "dast-zap-reports-${CI_COMMIT_SHA}"
+    when: always
+    expire_in: 7 days
+    paths:
+      - zap-wrk/
+
+# ==============================================================================
+# STAGE 9: FINAL DEPLOYMENT (PRODUCTION PLACEHOLDER)
+# Manual by default; performs no real infrastructure or cloud operations.
+# ==============================================================================
 deploy_production:
-  stage: deploy
+  stage: deploy_production
   image: alpine:3.20
   needs:
+    - dast_zap
     - job: package_docker
       artifacts: true
   environment:
@@ -247,7 +378,7 @@ deploy_production:
       allow_failure: true
   script:
     - set -eu
-    - 'echo "=== Stage 7: Deploy to Production (Manual Placeholder) ==="'
-    - echo "Configured DEPLOY_ENV=${DEPLOY_ENV} DEPLOY_TARGET=${DEPLOY_TARGET}"
+    - 'echo "=== Stage 9: Final Deployment - Production (Manual Placeholder) ==="'
+    - echo "DEPLOY_ENV=${DEPLOY_ENV} DEPLOY_TARGET=${DEPLOY_TARGET}"
     - echo "Candidate image ${IMAGE_NAME}:${CI_COMMIT_SHA} (no real deployment executed)."
     - cat build/build-metadata.json
