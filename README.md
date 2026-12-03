@@ -315,7 +315,7 @@ The `.gitlab-ci.yml` pipeline uses an isolated Docker-in-Docker (`docker:27.3.1-
 Your GitLab Runner (`docker` executor) requires:
 
 - `privileged = true` in the runner's `config.toml` (to run the isolated `docker:dind` service container with TLS enabled)
-- Network access to pull `docker:27.3.1`, `docker:27.3.1-dind`, `golang:1.23-alpine`, `alpine:3.20`, and Go module dependencies (`github.com/lib/pq`)
+- Network access to pull `docker:27.3.1`, `docker:27.3.1-dind`, `golang:1.23-alpine`, `alpine:3.24`, and Go module dependencies (`github.com/lib/pq`)
 
 Example `/etc/gitlab-runner/config.toml` snippet:
 

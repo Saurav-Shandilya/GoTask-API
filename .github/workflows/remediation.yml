@@ -139,6 +139,7 @@ jobs:
           name: remediation-${{ inputs.failed_job }}-${{ github.run_id }}
           path: ${{ runner.temp }}/remediation-artifact
       - name: Validate and prepare agent patch
+        id: patch
         run: |
           python - <<'PY'
           import os
@@ -150,7 +151,11 @@ jobs:
               raise SystemExit("Patch is empty or exceeds the 50 KB limit")
           (temp / "agent.patch").write_text(patch)
           PY
-          git apply --check "${RUNNER_TEMP}/agent.patch"
+          if ! git apply --check "${RUNNER_TEMP}/agent.patch" >/dev/null 2>&1; then
+            echo "::warning::The remediation agent output was not a valid unified diff; no PR was opened. See remediation.json in the run artifacts."
+            echo "valid=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           git apply "${RUNNER_TEMP}/agent.patch"
           git diff --check
           if git diff --quiet; then echo "Patch made no changes" >&2; exit 1; fi
@@ -158,7 +163,9 @@ jobs:
             echo "Agent patches cannot edit their own workflow or agent implementation; handle those changes manually." >&2
             exit 1
           fi
+          echo "valid=true" >> "$GITHUB_OUTPUT"
       - name: Open draft remediation pull request
+        if: steps.patch.outputs.valid == 'true'
         env:
           GH_TOKEN: ${{ secrets.AGENT_REMEDIATION_TOKEN }}
           GH_REPO: ${{ github.repository }}
