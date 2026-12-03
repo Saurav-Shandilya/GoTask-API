@@ -29,10 +29,13 @@ jobs:
               if [ -f "$candidate" ]; then cp "$candidate" .env; break; fi
             done
           fi
+          CF=""
+          for f in docker-compose.yml docker-compose.yaml compose.yml compose.yaml; do
+            if [ -f "$f" ]; then CF="$f"; break; fi
+          done
           HAS_COMPOSE=false
-          if [ -f docker-compose.yml ] || [ -f docker-compose.yaml ] || [ -f compose.yml ] || [ -f compose.yaml ]; then
+          if [ -n "$CF" ]; then
             HAS_COMPOSE=true
-            CF=$(ls docker-compose.yml docker-compose.yaml compose.yml compose.yaml 2>/dev/null | head -n 1)
             if ! docker compose -f "$CF" config --quiet 2>/tmp/compose-err.txt; then
               if grep -qiE "missing|required variable" /tmp/compose-err.txt && docker compose --no-interpolate -f "$CF" config --quiet; then
                 echo "::warning::Compose references runtime secrets not in git; syntax validated with --no-interpolate."
@@ -141,9 +144,12 @@ jobs:
             docker build -t "$TAG" .
             CANDIDATES="$TAG"
           elif [ -f docker-compose.yml ] || [ -f docker-compose.yaml ] || [ -f compose.yml ] || [ -f compose.yaml ]; then
-            CF=$(ls docker-compose.yml docker-compose.yaml compose.yml compose.yaml 2>/dev/null | head -n 1)
+            CF=""
+            for f in docker-compose.yml docker-compose.yaml compose.yml compose.yaml; do
+              if [ -f "$f" ]; then CF="$f"; break; fi
+            done
             docker compose -f "$CF" build
-            CANDIDATES=$(docker compose -f "$CF" config --images 2>/dev/null | tr '\n' ' ' | xargs)
+            CANDIDATES=$(docker compose -f "$CF" config --images 2>/dev/null | tr '\n' ' ' | xargs || true)
           fi
           SAVED=""
           for IMG in $CANDIDATES; do
@@ -293,12 +299,18 @@ jobs:
             done
           fi
           docker load -i images.tar || true
-          CF=$(ls docker-compose.yml docker-compose.yaml compose.yml compose.yaml 2>/dev/null | head -n 1 || true)
+          CF=""
+          for f in docker-compose.yml docker-compose.yaml compose.yml compose.yaml; do
+            if [ -f "$f" ]; then CF="$f"; break; fi
+          done
           HOST_PORT=""
           if [ -n "$CF" ]; then
             trap 'docker compose -f "$CF" down -v >/dev/null 2>&1 || true' EXIT
             docker compose -f "$CF" up -d --build
-            HOST_PORT=$(docker inspect --format '{{range $k,$v := .NetworkSettings.Ports}}{{if $v}}{{println (index $v 0).HostPort}}{{end}}{{end}}' $(docker compose -f "$CF" ps -q) 2>/dev/null | grep -E '^[0-9]+$' | grep -vE '^(5432|6379|3306|27017)$' | head -n 1 || true)
+            IDS=$(docker compose -f "$CF" ps -q || true)
+            if [ -n "$IDS" ]; then
+              HOST_PORT=$(docker inspect --format '{{range $k,$v := .NetworkSettings.Ports}}{{if $v}}{{println (index $v 0).HostPort}}{{end}}{{end}}' $IDS 2>/dev/null | grep -E '^[0-9]+$' | grep -vE '^(5432|6379|3306|27017)$' | head -n 1 || true)
+            fi
             HOST_PORT=${HOST_PORT:-8080}
           else
             IMG=$(head -n 1 images.txt)
@@ -312,16 +324,25 @@ jobs:
           fi
 
           ready=false
+          READY_PATH="/"
           for _ in $(seq 1 30); do
             for path in /health /healthz /api/health /ready /; do
               code=$(curl -sS -o /dev/null -w "%{http_code}" "http://127.0.0.1:${HOST_PORT}${path}" || echo "000")
-              if [ "$code" != "000" ] && [ "$code" -lt 500 ]; then
+              if [ "$code" != "000" ] && [ "$code" -lt 400 ]; then
                 ready=true
+                READY_PATH="$path"
                 break 2
               fi
             done
             sleep 2
           done
+          if [ "$ready" != true ]; then
+            code=$(curl -sS -o /dev/null -w "%{http_code}" "http://127.0.0.1:${HOST_PORT}/" || echo "000")
+            if [ "$code" != "000" ] && [ "$code" -lt 500 ]; then
+              ready=true
+              READY_PATH="/"
+            fi
+          fi
           if [ "$ready" != true ]; then
             if [ -n "$CF" ]; then
               docker compose -f "$CF" logs --tail=80 || true
@@ -334,7 +355,7 @@ jobs:
           chmod a+w "$PWD"
           set +e
           docker run --rm --network host -v "$PWD:/zap/wrk/:rw" ghcr.io/zaproxy/zaproxy:stable \
-            zap-baseline.py -t "http://127.0.0.1:${HOST_PORT}" -J zap-report.json -r zap-report.html -I
+            zap-baseline.py -t "http://127.0.0.1:${HOST_PORT}${READY_PATH}" -J zap-report.json -r zap-report.html -I
           result=$?
           set -e
           # ZAP 1/2 indicate findings; 3 and other errors indicate an incomplete scan.
