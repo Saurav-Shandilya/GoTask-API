@@ -95,15 +95,15 @@ jobs:
           from pathlib import Path
           result = json.loads(Path("remediation.json").read_text())
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-              summary.write(f"Review and approve issue creation with `agentix review {os.environ['GITHUB_RUN_ID']}`.\n\n")
+              summary.write(f"An issue is created automatically when remediation analysis completes. Review it with `agentix review {os.environ['GITHUB_RUN_ID']}`.\n\n")
               summary.write(f"## Remediation agent — {result['summary']}\n\n")
               summary.write(f"**Likely cause:** {result['root_cause']}\n\n")
               summary.write(f"**Suggested correction:** {result['recommendation']}\n\n")
               summary.write(f"**Confidence:** {result['confidence']:.0%}\n\n")
               if result["patch"].strip():
-                  summary.write("A proposed code patch is attached to the remediation artifact for CLI review.\n")
+                  summary.write("A proposed code patch is attached to the remediation artifact and issue.\n")
               else:
-                  summary.write("The agent did not return an applicable code patch. Review the recommendation in the CLI before creating an issue.\n")
+                  summary.write("The agent did not return an applicable code patch; the issue records its recommendation.\n")
                   if result.get("patch_error"):
                       summary.write(f"Patch status: {result['patch_error']}\n")
           PY
@@ -114,3 +114,76 @@ jobs:
           path: remediation.json
           if-no-files-found: ignore
           retention-days: 7
+
+  open-remediation-issue:
+    name: Create remediation issue
+    needs: analyze
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: remediation-${{ inputs.failed_job }}-${{ github.run_id }}
+          path: remediation-artifact
+      - name: Build issue report
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          STAGE: ${{ inputs.stage }}
+          FAILED_JOB: ${{ inputs.failed_job }}
+          BRANCH: ${{ github.event.pull_request.head.ref || github.ref_name }}
+        run: |
+          python - <<'PY'
+          import html
+          import json
+          import os
+          import textwrap
+          from pathlib import Path
+
+          result = json.loads(Path("remediation-artifact/remediation.json").read_text())
+          patch_status = result.get("patch_error") or ("Patch is in the run artifact." if result.get("patch", "").strip() else "No code patch was generated.")
+          body = textwrap.dedent(f"""\
+          <!-- ci-remediation-run:{os.environ['RUN_ID']}:{os.environ['STAGE']} -->
+          ## Stage failure
+
+          **Stage:** {os.environ['STAGE']}
+          **Failed job:** {os.environ['FAILED_JOB']}
+          **Branch:** `{os.environ['BRANCH']}`
+          **Workflow run:** {os.environ['RUN_URL']}
+
+          ## Agent analysis
+
+          **Summary:** {result['summary']}
+
+          **Likely cause:** {result['root_cause']}
+
+          **Suggested correction:** {result['recommendation']}
+
+          **Confidence:** {result['confidence']:.0%}
+
+          **Patch status:** {patch_status}
+
+          Download the `remediation-{os.environ['FAILED_JOB']}-{os.environ['RUN_ID']}` workflow artifact from the run for the full report and any generated code patch.
+          """).strip()
+          if result.get("patch", "").strip():
+              body += "\n\n<details><summary>Proposed code patch</summary>\n\n<pre>\n" + html.escape(result["patch"]) + "\n</pre>\n</details>"
+          Path("issue-body.md").write_text(body)
+          PY
+      - name: Create remediation issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ISSUE_TITLE: "CI remediation: ${{ inputs.stage }} (run ${{ github.run_id }})"
+          ISSUE_BODY: ${{ github.workspace }}/issue-body.md
+        run: |
+          EXISTING="$(gh issue list --repo "$GH_REPO" --state all --limit 100 --search "in:title ${RUN_ID}" --json number,title | python -c 'import json,os,sys; title=os.environ["ISSUE_TITLE"]; print(next((str(i["number"]) for i in json.load(sys.stdin) if i["title"] == title), ""))')"
+          if [ -n "$EXISTING" ]; then
+            ISSUE_URL="$(gh issue view "$EXISTING" --repo "$GH_REPO" --json url --jq .url)"
+          else
+            ISSUE_URL="$(gh issue create --repo "$GH_REPO" --title "$ISSUE_TITLE" --body-file "$ISSUE_BODY")"
+          fi
+          printf '## Remediation issue\n\n[View issue](%s)\n' "$ISSUE_URL" >> "$GITHUB_STEP_SUMMARY"

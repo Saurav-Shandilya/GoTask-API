@@ -364,11 +364,11 @@ To enable it in GitHub:
 
 1. Add the repository Actions secret `OPENROUTER_API_KEY` using your OpenRouter key.
 2. Optionally add the repository Actions variable `PYDANTIC_AI_MODEL` (defaults to `openai/gpt-4.1-mini`; use an OpenRouter model slug such as `anthropic/claude-sonnet-4.6` if preferred).
-3. Failed stages save the remediation report as a workflow artifact. The workflow does not create issues automatically. A developer can inspect the run with the separate Agentix CLI and explicitly approve issue creation there; the CLI token needs Actions: Read and Issues: Read and write.
+3. Failed stages save the remediation report as a workflow artifact and automatically create a GitHub issue using the workflow's `GITHUB_TOKEN`; no personal token is used for issue creation.
 
-After approval, a remediation issue records the failed stage, likely cause, suggested correction, confidence, workflow run, and patch status. The `remediation.json` artifact contains the complete report and any generated code patch. Fork pull requests are excluded from remediation because their code must not receive the model key.
+Each remediation issue records the failed stage, likely cause, suggested correction, confidence, workflow run, and patch status. The `remediation.json` artifact contains the complete report and any generated code patch. Fork pull requests are excluded from remediation because their code must not receive the model key.
 
-The developer interface is the separate Agentix CLI, which displays workflow runs, failed stages, remediation reports, and asks before creating a GitHub issue. Trivy and ZAP still return reports without failing their commands; actionable findings identified by the stage agent stop the chain and invoke remediation.
+The separate Agentix CLI lists previous runs, displays details for a selected run, and can start a new workflow while showing live stage status. Trivy and ZAP still return reports without failing their commands; actionable findings identified by the stage agent stop the chain and invoke remediation.
 
 ---
 
