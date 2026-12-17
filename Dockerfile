@@ -10,7 +10,7 @@ RUN go mod download && go mod verify
 COPY cmd ./cmd
 COPY internal ./internal
 
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/gotask-api ./cmd/api
+RUN CGO_ENABLED=0 GOOS=linux go build -o /out/gotask-api ./cmd/api
 
 FROM alpine:3.20
 
